@@ -28,6 +28,24 @@ final class VideoEnhancementGeometryTests: XCTestCase {
         }
     }
 
+    @objc func testTexturePlanPreservesLiveInputsAndStageBoundaries() throws {
+        let passes: [EnhancementPlan.Pass] = [
+            .init(inputs: ["MAIN"], output: "a", scale: 1),
+            .init(inputs: ["a"], output: "b", scale: 1),
+            .init(inputs: ["a", "b", "MAIN"], output: "MAIN", scale: 1)
+        ]
+        let plan = try EnhancementPlan(stages: [passes, passes])
+        XCTAssertEqual(plan.steps[3].inputs, [plan.steps[2].output])
+        XCTAssertEqual(plan.steps[5].inputs, [plan.steps[3].output, plan.steps[4].output, plan.steps[2].output])
+        XCTAssertEqual(plan.pixelUnits, 4)
+        XCTAssertEqual(plan.finalSlot, plan.steps.last?.output)
+        for step in plan.steps { XCTAssertFalse(step.inputs.contains(step.output)) }
+    }
+
+    @objc func testInvalidShaderInputFailsBeforeRendering() {
+        XCTAssertThrowsError(try EnhancementPlan(stages: [[.init(inputs: ["missing"], output: "MAIN", scale: 1)]]))
+    }
+
     @objc func testFullFrameWithoutAttachments() {
         let vertices = videoPresentationVertices(pixelBuffer: makeFrame(width: 320, height: 180), targetSize: CGSize(width: 320, height: 180), transform: .identity, aspectMode: 0)
         assertVertex(vertices[0], SIMD4(-1, 1, 0, 0))

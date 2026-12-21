@@ -7,6 +7,7 @@ final class EnhancedPlayerView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     private let player: AVPlayer
+    private var playbackObservation: NSKeyValueObservation?
     private var itemObservation: NSKeyValueObservation?
     private var notifications: [NSObjectProtocol] = []
     private var item: AVPlayerItem?
@@ -32,9 +33,18 @@ final class EnhancedPlayerView: UIView {
         backgroundColor = .black
         playerLayer.player = player
         itemObservation = player.observe(\.currentItem, options: [.initial, .new]) { [weak self] _, _ in
-            self?.attachItem()
+            if Thread.isMainThread { self?.attachItem() }
+            else { DispatchQueue.main.async { [weak self] in self?.attachItem() } }
+        }
+        playbackObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in self?.updateCadence() }
         }
         let center = NotificationCenter.default
+        notifications.append(center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.preparedRenderers = self.preparedRenderers.filter { $0.key == self.mode }
+            self.renderer?.releaseTextures()
+        })
         notifications.append(center.addObserver(forName: AVPlayerItem.mediaSelectionDidChangeNotification, object: nil, queue: .main) { [weak self] notification in
             guard let self, let changedItem = notification.object as? AVPlayerItem,
                   changedItem === self.item else { return }
@@ -42,14 +52,27 @@ final class EnhancedPlayerView: UIView {
         })
         notifications.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.metalView?.isPaused = true
+            self?.renderer?.releaseTextures()
         })
         notifications.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
-            self.metalView?.isPaused = self.mode == 0
+            self.updateCadence()
         })
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateCadence()
+    }
+
+    private func updateCadence() {
+        guard let view = metalView else { return }
+        view.isPaused = mode == 0 || window == nil || UIApplication.shared.applicationState == .background
+        // Keep polling paused seeks at low frequency; audio and PiP use AVPlayerLayer.
+        view.preferredFramesPerSecond = player.timeControlStatus == .playing ? 60 : 10
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -75,6 +98,7 @@ final class EnhancedPlayerView: UIView {
     }
 
     private func attachItem() {
+        guard !closed else { return }
         detachItem()
         guard mode != 0, renderer != nil, let item = player.currentItem else { return }
         self.item = item
@@ -184,12 +208,12 @@ final class EnhancedPlayerView: UIView {
         view.backgroundColor = .clear
         view.clearColor = MTLClearColorMake(0, 0, 0, 0)
         view.contentScaleFactor = window?.screen.scale ?? UIScreen.main.scale
-        view.preferredFramesPerSecond = 60
         view.delegate = renderer
         view.isUserInteractionEnabled = false
-        view.isPaused = UIApplication.shared.applicationState == .background
+        view.isPaused = true
         metalView = view
         addSubview(view)
+        updateCadence()
     }
 
     private func stopEnhancement() {
@@ -211,6 +235,8 @@ final class EnhancedPlayerView: UIView {
         guard !closed else { return }
         closed = true
         request += 1
+        playbackObservation?.invalidate()
+        playbackObservation = nil
         itemObservation?.invalidate()
         itemObservation = nil
         notifications.forEach { NotificationCenter.default.removeObserver($0) }

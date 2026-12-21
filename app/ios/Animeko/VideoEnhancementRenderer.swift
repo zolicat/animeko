@@ -19,7 +19,7 @@ final class RawMetalRenderer: NSObject, MTKViewDelegate {
     let completedEnhancedFrames = FrameCounter()
     let completedPresentations = FrameCounter()
     var allocatedTextureBytes: Int {
-        (intermediateTextures + qualityTextures.flatMap { $0 }).reduce(0) { $0 + $1.width * $1.height * 8 }
+        (intermediateTextures + qualityTextures).reduce(0) { $0 + $1.width * $1.height * 8 }
     }
     var performanceEnabled = false { didSet { if oldValue != performanceEnabled { releaseTextures() } } }
     var qualityEnabled = false { didSet { if oldValue != qualityEnabled { releaseTextures() } } }
@@ -34,7 +34,9 @@ final class RawMetalRenderer: NSObject, MTKViewDelegate {
     private let ewaPipeline: MTLRenderPipelineState
     private let computePipelines: [MTLComputePipelineState]
     private let qualityPasses: [[MetalCnnPass]]
-    private var qualityTextures: [[MTLTexture]] = []
+    private var qualityTextures: [MTLTexture] = []
+    private let plan: EnhancementPlan
+    private let inFlight = DispatchSemaphore(value: 2)
     private let device: MTLDevice
     private var intermediateTextures: [MTLTexture] = []
     private var processedTexture: MTLTexture?
@@ -79,6 +81,9 @@ final class RawMetalRenderer: NSObject, MTKViewDelegate {
             let source = try String(contentsOf: Bundle.main.url(forResource: name, withExtension: "glsl")!, encoding: .utf8)
             return try metalMediumPasses(source, device: device)
         }
+        plan = try EnhancementPlan(stages: qualityPasses.map { stage in
+            stage.map { EnhancementPlan.Pass(inputs: $0.bindings, output: $0.savedName, scale: $0.scale) }
+        })
         super.init()
         guard CVMetalTextureCacheCreate(nil, nil, device, nil, &cache) == kCVReturnSuccess else { throw NSError(domain: "Metal texture cache", code: 1) }
     }
@@ -137,6 +142,10 @@ final class RawMetalRenderer: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { needsRedraw = true }
     func draw(in view: MTKView) {
         guard failure == nil, let output else { return }
+        // Never block the UI waiting for the GPU. Keep the latest decoded frame available.
+        guard inFlight.wait(timeout: .now()) == .success else { return }
+        var submitted = false
+        defer { if !submitted { inFlight.signal() } }
         let requestedTime = output.itemTime(forHostTime: CACurrentMediaTime() + 1.0 / Double(view.preferredFramesPerSecond))
         var newFrame = false
         if output.hasNewPixelBuffer(forItemTime: requestedTime) {
@@ -161,69 +170,59 @@ final class RawMetalRenderer: NSObject, MTKViewDelegate {
         let retainedFrame = frame
         var enhanced = false
         if performanceEnabled && qualityEnabled, let input = retainedFrame?.2, newFrame || processedTexture == nil {
-            if qualityTextures.first?.first?.width != input.width || qualityTextures.first?.first?.height != input.height {
+            if qualityTextures.first?.width != input.width || qualityTextures.first?.height != input.height {
                 qualityTextures.removeAll()
                 processedTexture = nil
-                let pixels = input.width * input.height
-                let units = qualityPasses.flatMap { $0 }.reduce(0) { $0 + $1.scale * $1.scale }
                 let budget: UInt64 = 512 * 1024 * 1024
-                guard UInt64(pixels) * UInt64(units) * 8 <= budget else {
+                guard UInt64(input.width * input.height) * UInt64(plan.pixelUnits) * 8 <= budget else {
                     failure = "Quality texture budget exceeded for \(input.width)x\(input.height)"
                     return
                 }
-                for passes in qualityPasses {
-                    var textures: [MTLTexture] = []
-                    for pass in passes {
-                        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: input.width * pass.scale, height: input.height * pass.scale, mipmapped: false)
-                        descriptor.usage = [.shaderRead, .shaderWrite]
-                        descriptor.storageMode = .private
-                        guard let texture = device.makeTexture(descriptor: descriptor) else {
-                            qualityTextures.removeAll()
-                            failure = "Quality texture allocation failed"
-                            return
-                        }
-                        textures.append(texture)
+                for scale in plan.scales {
+                    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float,
+                        width: input.width * scale, height: input.height * scale, mipmapped: false)
+                    desc.usage = [.shaderRead, .shaderWrite]
+                    desc.storageMode = .private
+                    guard let texture = device.makeTexture(descriptor: desc) else {
+                        qualityTextures.removeAll()
+                        failure = "Quality texture allocation failed"
+                        return
                     }
-                    qualityTextures.append(textures)
+                    qualityTextures.append(texture)
                 }
             }
-            var stageInput = input
-            for stage in 0..<2 {
-                var textures = ["MAIN": stageInput]
-                for (index, pass) in qualityPasses[stage].enumerated() {
-                    guard let compute = command.makeComputeCommandEncoder() else { failure = "quality encoder unavailable"; return }
-                    compute.setComputePipelineState(pass.pipeline)
-                    for (binding, name) in pass.bindings.enumerated() { compute.setTexture(textures[name]!, index: binding) }
-                    let target = qualityTextures[stage][index]
-                    compute.setTexture(target, index: pass.bindings.count)
-                    compute.dispatchThreads(MTLSize(width: target.width, height: target.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
-                    compute.endEncoding()
-                    textures[pass.savedName] = target
+            for step in plan.steps {
+                guard let compute = command.makeComputeCommandEncoder() else { failure = "quality encoder unavailable"; return }
+                let pass = qualityPasses[step.stage][step.index]
+                compute.setComputePipelineState(pass.pipeline)
+                for (binding, slot) in step.inputs.enumerated() {
+                    compute.setTexture(slot < 0 ? input : qualityTextures[slot], index: binding)
                 }
-                stageInput = textures["MAIN"]!
+                let target = qualityTextures[step.output]
+                compute.setTexture(target, index: step.inputs.count)
+                compute.dispatchThreads(MTLSize(width: target.width, height: target.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+                compute.endEncoding()
             }
-            processedTexture = stageInput
+            processedTexture = qualityTextures[plan.finalSlot]
             enhanced = true
         } else if performanceEnabled, let input = retainedFrame?.2, newFrame || processedTexture == nil {
             if intermediateTextures.first?.width != input.width || intermediateTextures.first?.height != input.height {
                 let textureDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: input.width, height: input.height, mipmapped: false)
                 textureDescriptor.usage = [.shaderRead, .shaderWrite]
                 textureDescriptor.storageMode = .private
-                intermediateTextures = (0..<3).compactMap { _ in device.makeTexture(descriptor: textureDescriptor) }
+                intermediateTextures = (0..<2).compactMap { _ in device.makeTexture(descriptor: textureDescriptor) }
             }
-            guard intermediateTextures.count == 3 else { failure = "FP16 texture allocation failed"; return }
-            let sources = [input, intermediateTextures[0], intermediateTextures[1], intermediateTextures[0]]
-            let destinations = [intermediateTextures[0], intermediateTextures[1], intermediateTextures[0], intermediateTextures[2]]
+            guard intermediateTextures.count == 2 else { failure = "FP16 texture allocation failed"; return }
             for index in 0..<4 {
                 guard let compute = command.makeComputeCommandEncoder() else { failure = "compute encoder unavailable"; return }
                 compute.setComputePipelineState(computePipelines[index])
-                compute.setTexture(sources[index], index: 0)
+                compute.setTexture(index == 0 ? input : intermediateTextures[(index - 1) % 2], index: 0)
                 compute.setTexture(input, index: 1)
-                compute.setTexture(destinations[index], index: 2)
+                compute.setTexture(intermediateTextures[index % 2], index: 2)
                 compute.dispatchThreads(MTLSize(width: input.width, height: input.height, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
                 compute.endEncoding()
             }
-            processedTexture = intermediateTextures[2]
+            processedTexture = intermediateTextures[1]
             enhanced = true
         }
         guard let encoder = command.makeRenderCommandEncoder(descriptor: descriptor) else { failure = "render encoder unavailable"; return }
@@ -245,7 +244,9 @@ final class RawMetalRenderer: NSObject, MTKViewDelegate {
         let enhancedMode = qualityEnabled ? 2 : 1
         let frameWasNew = newFrame
         let submittedGeneration = generation
+        let limiter = inFlight
         command.addCompletedHandler { buffer in
+            defer { limiter.signal() }
             withExtendedLifetime(retainedFrame) {
                 if buffer.status == .completed { presentationCounter.increment() }
                 if frameWasNew && buffer.status == .completed { counter.increment() }
@@ -259,6 +260,7 @@ final class RawMetalRenderer: NSObject, MTKViewDelegate {
                 }
             }
         }
+        submitted = true
         command.present(drawable)
         command.commit()
         needsRedraw = false
@@ -384,4 +386,64 @@ private func ewaMetalSource(_ glsl: String) -> String {
     // CNN feature alpha is not video opacity; only the unpainted letterbox is transparent.
     source = source.replacingOccurrences(of: "float4(inverseSigmoid(filtered), alpha)", with: "float4(inverseSigmoid(filtered), 1.0)")
     return "#include <metal_stdlib>\nusing namespace metal;\nstruct V { float4 position [[position]]; float2 uv; };\nconstexpr sampler ewaSampler(coord::normalized, address::clamp_to_edge, filter::linear);\n" + source
+}
+
+/// The external frame uses slot -1. Each intermediate stays live through its final reader.
+/// Metal's tracked textures serialize dependent encoders on the same command queue.
+struct EnhancementPlan {
+    struct Pass {
+        let inputs: [String]
+        let output: String
+        let scale: Int
+    }
+    struct Step {
+        let stage: Int
+        let index: Int
+        let inputs: [Int]
+        let output: Int
+    }
+    private(set) var scales: [Int] = []
+    private(set) var steps: [Step] = []
+    private(set) var finalSlot = -1
+    var pixelUnits: Int { scales.reduce(0) { $0 + $1 * $1 } }
+    enum PlanError: Error { case missingInput, missingOutput }
+
+    init(stages: [[Pass]]) throws {
+        var dependencies: [[Int]] = []
+        var lastUse: [Int: Int] = [:]
+        var main = -1
+        for stage in stages {
+            var values = ["MAIN": main]
+            for pass in stage {
+                let next = dependencies.count
+                let inputs = try pass.inputs.map { name -> Int in
+                    guard let id = values[name] else { throw PlanError.missingInput }
+                    lastUse[id] = next
+                    return id
+                }
+                dependencies.append(inputs)
+                values[pass.output] = next
+            }
+            guard let result = values["MAIN"], result != main else { throw PlanError.missingOutput }
+            main = result
+        }
+        lastUse[main] = dependencies.count
+        var slots: [Int] = []
+        var busyThrough: [Int] = []
+        for (stage, passes) in stages.enumerated() {
+            for (index, pass) in passes.enumerated() {
+                let id = slots.count
+                let inputs = dependencies[id].map { $0 < 0 ? -1 : slots[$0] }
+                let slot = scales.indices.first { scales[$0] == pass.scale && busyThrough[$0] < id } ?? scales.count
+                if slot == scales.count {
+                    scales.append(pass.scale)
+                    busyThrough.append(id)
+                }
+                busyThrough[slot] = lastUse[id] ?? id
+                slots.append(slot)
+                steps.append(Step(stage: stage, index: index, inputs: inputs, output: slot))
+            }
+        }
+        if main >= 0 { finalSlot = slots[main] }
+    }
 }

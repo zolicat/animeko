@@ -9,10 +9,15 @@
 
 package me.him188.ani.utils.httpdownloader
 
+import io.ktor.client.call.body
+import io.ktor.client.plugins.ResponseException
+import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.HttpStatement
 import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import kotlinx.collections.immutable.mutate
@@ -672,7 +677,12 @@ open class KtorHttpDownloader(
                     recordSegmentFailure(snapshot.downloadId, null, attempt, requestOptions.maxRetriesPerSegment, error)
                 },
             ) {
-                httpGet(encryption.keyUri, requestOptions) { it.body<ByteArray>() }
+                httpGet(encryption.keyUri, requestOptions) { statement ->
+                    statement.execute { response ->
+                        response.requireSegmentResponse()
+                        response.body<ByteArray>()
+                    }
+                }
             }
             writeBytesToFile(keyPath, keyBytes)
         }
@@ -888,6 +898,7 @@ open class KtorHttpDownloader(
             // ByteArray. 当服务器不支持 range 请求时 segment 没有大小上限, 一个几百 MB 的视频
             // 会直接撑爆堆内存.
             statement.execute { response ->
+                response.requireSegmentResponse()
                 val segmentPath = baseSaveDir.resolve(segmentInfo.relativeTempFilePath)
                 withContext(ioDispatcher) {
                     fileSystem.createDirectories(
@@ -1176,8 +1187,18 @@ open class KtorHttpDownloader(
     protected suspend inline fun <R> httpGet(url: String, options: DownloadOptions, block: (HttpStatement) -> R): R {
         return client.use {
             prepareGet(url) {
+                expectSuccess = true
                 options.headers.forEach { (k, v) -> header(k, v) }
             }.let { statement -> block(statement) }
+        }
+    }
+
+    private class InvalidSegmentResponse(message: String) : Exception(message)
+
+    private fun HttpResponse.requireSegmentResponse() {
+        val mimeType = headers[HttpHeaders.ContentType]?.substringBefore(';')?.trim()?.lowercase()
+        if (status.value == 204 || mimeType == "text/html" || mimeType == "application/xhtml+xml") {
+            throw InvalidSegmentResponse("Unexpected segment response: HTTP ${status.value}, $mimeType")
         }
     }
 
@@ -1203,28 +1224,26 @@ open class KtorHttpDownloader(
         block: suspend () -> T
     ): T {
         var attempt = 1
-        var currentDelay = baseDelayMillis
         while (true) {
             try {
                 return block()
             } catch (ce: CancellationException) {
                 // Always rethrow cancellation
                 throw ce
-            } catch (ex: Throwable) {
+            } catch (ex: Exception) {
                 onFailure(attempt, ex)
-                if (attempt >= maxRetries) {
-                    logger.info {
-                        "Segment download failed after $attempt/$maxRetries attempts; no more retries. " +
-                                "Error: ${ex.message}"
-                    }
-                    throw ex
-                }
+                if (ex is InvalidSegmentResponse) throw ex
+                val response = (ex as? ResponseException)?.response
+                val wait = segmentRetryDelayMillis(
+                    attempt, maxRetries, baseDelayMillis,
+                    response?.status?.value,
+                    response?.headers?.get(HttpHeaders.RetryAfter),
+                    clock.now().toEpochMilliseconds(),
+                ) ?: throw ex
                 logger.info {
-                    "Segment download failed on attempt $attempt/$maxRetries: ${ex.message}. " +
-                            "Retrying after ${currentDelay}ms..."
+                    "Segment download failed on attempt $attempt/$maxRetries. Retrying after ${wait}ms."
                 }
-                delay(currentDelay)
-                currentDelay = (currentDelay * 2).coerceAtMost(30_000L) // cap at 30s
+                delay(wait)
                 attempt++
             }
         }

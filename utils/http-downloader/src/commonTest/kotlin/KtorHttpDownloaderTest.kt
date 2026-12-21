@@ -864,6 +864,89 @@ class KtorHttpDownloaderTest {
         assertNotNull(state)
         assertEquals(DownloadStatus.FAILED, state.status)
         assertNotNull(state.error)
+        assertEquals(1, attempts["https://example.com/missing-segment.ts"])
+    }
+
+    private fun interceptSecondSegment(handler: suspend MockRequestHandleScope.(Int) -> HttpResponseData) {
+        val config = (mockClient.engine as MockEngine).config
+        val original = config.requestHandlers.first()
+        config.requestHandlers.clear()
+        config.addHandler { request ->
+            val url = request.url.toString()
+            if (url != "https://example.com/segment2.ts") return@addHandler original.invoke(this, request)
+            val count = attempts.getValue(url) + 1
+            attempts[url] = count
+            handler(count)
+        }
+    }
+
+    @Test
+    fun `resume after forbidden keeps completed segments and clears errors`() = testScope.runTest {
+        interceptSecondSegment { count ->
+            if (count == 1) respond("Forbidden", HttpStatusCode.Forbidden)
+            else respond(ByteArray(2048), HttpStatusCode.OK)
+        }
+        val id = downloader.download("https://example.com/playlist.m3u8", DownloadOptions(maxConcurrentSegments = 1))
+        downloader.joinDownload(id)
+        val failed = assertNotNull(downloader.getState(id))
+        assertEquals(DownloadStatus.FAILED, failed.status)
+        assertTrue(failed.segments.first().isDownloaded)
+        assertEquals(1, attempts["https://example.com/segment2.ts"])
+        assertTrue(downloader.resume(id))
+        downloader.joinDownload(id)
+        val completed = assertNotNull(downloader.getState(id))
+        assertEquals(DownloadStatus.COMPLETED, completed.status)
+        assertNull(completed.error)
+        assertNull(downloader.getProgressFlow(id).first().lastSegmentFailure)
+        assertEquals(1, attempts["https://example.com/segment1.ts"])
+        assertEquals(2, attempts["https://example.com/segment2.ts"])
+    }
+
+    @Test
+    fun `successful html response cannot become a downloaded segment`() = testScope.runTest {
+        interceptSecondSegment {
+            respond("<html>Sign in</html>", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/html; charset=UTF-8"))
+        }
+        val id = downloader.download("https://example.com/playlist.m3u8", DownloadOptions(maxConcurrentSegments = 1))
+        downloader.joinDownload(id)
+        val state = assertNotNull(downloader.getState(id))
+        assertEquals(DownloadStatus.FAILED, state.status)
+        assertFalse(state.segments[1].isDownloaded)
+        assertEquals(1, attempts["https://example.com/segment2.ts"])
+        assertNull(lastFfmpegArgs)
+    }
+
+    @Test
+    fun `pause during retry after cancels the pending attempt`() = testScope.runTest {
+        interceptSecondSegment {
+            respond("busy", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "20"))
+        }
+        val id = downloader.download("https://example.com/playlist.m3u8", DownloadOptions(maxConcurrentSegments = 1))
+        downloader.progressFlow.first { it.downloadId == id && it.lastSegmentFailure != null }
+        assertTrue(downloader.pause(id))
+        testScheduler.advanceUntilIdle()
+        assertEquals(DownloadStatus.PAUSED, downloader.getState(id)?.status)
+        assertEquals(1, attempts["https://example.com/segment2.ts"])
+    }
+
+    @Test
+    fun `server retry after is honored before the next request`() = testScope.runTest {
+        var first = 0L
+        var second = 0L
+        interceptSecondSegment { count ->
+            if (count == 1) {
+                first = testScheduler.currentTime
+                respond("busy", HttpStatusCode.ServiceUnavailable, headersOf(HttpHeaders.RetryAfter, "7"))
+            } else {
+                second = testScheduler.currentTime
+                respond(ByteArray(2048), HttpStatusCode.OK)
+            }
+        }
+        val id = downloader.download("https://example.com/playlist.m3u8", DownloadOptions(maxConcurrentSegments = 1))
+        downloader.joinDownload(id)
+        assertEquals(DownloadStatus.COMPLETED, downloader.getState(id)?.status)
+        assertTrue(second - first >= 7000L)
+        assertEquals(2, attempts["https://example.com/segment2.ts"])
     }
 
     // ----------------------------------------------------

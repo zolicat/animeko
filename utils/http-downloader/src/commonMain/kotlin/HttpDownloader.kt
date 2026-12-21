@@ -264,6 +264,7 @@ data class DownloadOptions(
     val readTimeoutMs: Long = 30_000,
     val autoSaveIntervalMs: Long = 5_000,
     val headers: Map<String, String> = emptyMap(),
-    val maxRetriesPerSegment: Int = 100,
+    /** Total attempts per segment including the initial request. */
+    val maxRetriesPerSegment: Int = 5,
     val baseRetryDelayMillis: Long = 1000L,
 )

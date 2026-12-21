@@ -13,6 +13,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -183,6 +184,34 @@ internal class TimeBasedDanmakuSessionTest {
         filters.value = listOf("^direct$")
         advanceTimeBy(100)
         assertEquals(listOf("pool"), assertIs<DanmakuEvent.Repopulate>(events.single()).list.map { it.id })
+        job.cancel()
+    }
+
+    @Test
+    fun `rule changes reuse the latest list without resubscribing`() = runTest {
+        var subscriptions = 0
+        val lists = MutableSharedFlow<List<DanmakuInfo>>()
+        val rules = MutableStateFlow(listOf("blocked"))
+        val session = TimeBasedDanmakuSession.create(lists.onStart { subscriptions++ })
+            .at(MutableStateFlow(60.seconds), { 1f }, rules)
+        val events = mutableListOf<DanmakuEvent>()
+        val job = launch { session.events.collect { events.add(it) } }
+        advanceTimeBy(100)
+        assertEquals(1, subscriptions)
+        lists.emit(listOf(dummyDanmaku(59.0, "Blocked"), dummyDanmaku(58.0, "ok"), dummyDanmaku(10.0, "old")))
+        advanceTimeBy(100)
+        fun visible() = assertIs<DanmakuEvent.Repopulate>(events.last()).list.map { it.text }
+        assertEquals(listOf("ok"), visible())
+        rules.value = emptyList()
+        advanceTimeBy(100)
+        assertEquals(listOf("ok", "Blocked"), visible())
+        lists.emit(listOf(dummyDanmaku(59.0, "new")))
+        advanceTimeBy(100)
+        assertEquals(listOf("new"), visible())
+        rules.value = listOf("new")
+        advanceTimeBy(100)
+        assertEquals(emptyList(), visible())
+        assertEquals(1, subscriptions)
         job.cancel()
     }
 

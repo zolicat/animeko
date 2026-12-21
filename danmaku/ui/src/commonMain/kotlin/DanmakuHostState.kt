@@ -876,39 +876,29 @@ internal class DanmakuRepopulator(
      */
     suspend fun repopulate(list: List<DanmakuPresentation>, currentPlayMillis: Long) {
         val currentElapsedFrameTimeNanos = currentFrameTimeNanosState.longValue // take snapshot
-        val sortedList = list.sortedBy { it.danmaku.playTimeMillis }
-
-        val isFloatingDanmaku = { danmaku: DanmakuPresentation ->
-            danmaku.danmaku.location == DanmakuLocation.NORMAL
+        // 播放会话已按时间排序，其他调用者传入乱序列表时仍按原来的稳定排序处理。
+        var ordered = list
+        var previousTime = Long.MIN_VALUE
+        for (item in list) {
+            val time = item.danmaku.playTimeMillis
+            if (time < previousTime) {
+                ordered = list.sortedBy { it.danmaku.playTimeMillis }
+                break
+            }
+            previousTime = time
         }
 
-        val floatingDanmaku = sortedList.filter(isFloatingDanmaku)
-        if (floatingDanmaku.isNotEmpty()) {
-            // 第一条和最后一条浮动弹幕发送时间戳
-            val firstDanmakuTimeMillis = floatingDanmaku.first().danmaku.playTimeMillis
-            val firstDanmakuPlaceFrameTimeNanos = currentElapsedFrameTimeNanos -
-                    (currentPlayMillis - firstDanmakuTimeMillis) * 1_000_000L
-
-            floatingDanmaku.forEach { danmaku ->
-                val placeFrameTimeNanos = firstDanmakuPlaceFrameTimeNanos +
-                        (danmaku.danmaku.playTimeMillis - firstDanmakuTimeMillis) * 1_000_000L
-                if (placeFrameTimeNanos >= 0) onSend(danmaku, placeFrameTimeNanos)
-            }
+        suspend fun place(item: DanmakuPresentation) {
+            val time = currentElapsedFrameTimeNanos - (currentPlayMillis - item.danmaku.playTimeMillis) * 1_000_000L
+            if (time >= 0) onSend(item, time)
         }
 
-        val fixedDanmaku = sortedList.filterNot(isFloatingDanmaku)
-        if (fixedDanmaku.isNotEmpty()) {
-            val lastDanmakuTimeMillis = fixedDanmaku.last().danmaku.playTimeMillis
-
-            val lastDanmakuPlaceFrameTimeNanos = currentElapsedFrameTimeNanos -
-                    (currentPlayMillis - lastDanmakuTimeMillis) * 1_000_000L
-
-            // 浮动弹幕倒序 place 进 presentDanmaku 里
-            fixedDanmaku.asReversed().forEach { danmaku ->
-                val placeFrameTimeNanos = lastDanmakuPlaceFrameTimeNanos -
-                        (lastDanmakuTimeMillis - danmaku.danmaku.playTimeMillis) * 1_000_000L
-                if (placeFrameTimeNanos >= 0) onSend(danmaku, placeFrameTimeNanos)
-            }
+        // 浮动弹幕顺序放置，固定弹幕倒序放置，保持同一时间戳下的优先级。
+        for (item in ordered) {
+            if (item.danmaku.location == DanmakuLocation.NORMAL) place(item)
+        }
+        for (item in ordered.asReversed()) {
+            if (item.danmaku.location != DanmakuLocation.NORMAL) place(item)
         }
     }
 }

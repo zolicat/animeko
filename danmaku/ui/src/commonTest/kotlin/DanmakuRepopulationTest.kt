@@ -37,6 +37,31 @@ class DanmakuRepopulatorTest {
     }
 
     @Test
+    fun `sorted and unsorted input preserve ties and placement order`() = runTest {
+        val sent = mutableListOf<Pair<String, Long>>()
+        val repopulator = DanmakuRepopulator(mutableLongStateOf(1_000_000_000L)) { item, time ->
+            sent += item.id to time
+        }
+        fun item(id: String, time: Long, type: DanmakuLocation) = DanmakuPresentation(
+            DanmakuInfo(id, "test", time, "sender", type, id, 0), false,
+        )
+        val input = listOf(
+            item("top", 1000, DanmakuLocation.TOP),
+            item("a", 800, DanmakuLocation.NORMAL),
+            item("bottom", 1000, DanmakuLocation.BOTTOM),
+            item("b", 800, DanmakuLocation.NORMAL),
+        )
+        for (list in listOf(input, input.sortedBy { it.danmaku.playTimeMillis })) {
+            sent.clear()
+            repopulator.repopulate(list, 1000)
+            assertEquals(
+                listOf("a" to 800_000_000L, "b" to 800_000_000L, "bottom" to 1_000_000_000L, "top" to 1_000_000_000L),
+                sent,
+            )
+        }
+    }
+
+    @Test
     fun `repopulate with empty list - onSend should not be called`() = runTest {
         // Arrange
         val longState = mutableLongStateOf(value = 1_000_000_000L) // some arbitrary currentFrameTimeNanos

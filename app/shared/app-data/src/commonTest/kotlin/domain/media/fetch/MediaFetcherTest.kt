@@ -50,6 +50,13 @@ import me.him188.ani.test.assertCoroutineSuspends
  * @see MediaFetcher
  */
 class MediaFetcherTest {
+    @Test
+    fun `snapshots keep first value and reset on each collection`() = runTest {
+        val results = flowOf("A1", "B1", "A2", "C1").distinctSnapshotsBy { it.take(1) }
+        val expected = listOf(listOf("A1"), listOf("A1", "B1"), listOf("A1", "B1", "C1"))
+        repeat(2) { assertEquals(expected, results.toList()) }
+    }
+
     private suspend fun createFetcher(
         vararg instances: MediaSourceInstance
     ): MediaSourceMediaFetcher {

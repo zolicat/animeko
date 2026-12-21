@@ -12,6 +12,8 @@ package me.him188.ani.app.domain.media.fetch
 import io.ktor.client.plugins.ServerResponseException
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.plus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +35,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
-import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.transform
@@ -262,11 +263,9 @@ class MediaSourceMediaFetcher(
                         }
                         logUpstreamException(exception)
                     }
-                    .runningFold(emptyList<Media>()) { acc, list ->
-                        acc + list
-                    }
+                    .distinctSnapshotsBy { it.mediaId }
                     .map<List<Media>, FetchUpdate> { list ->
-                        FetchUpdate.Results(restartCount, list.distinctBy { it.mediaId })
+                        FetchUpdate.Results(restartCount, list)
                     }
                     .onStart {
                         // 启动时 emit emptyList, 更新 replayCache 为 empty. 
@@ -481,9 +480,12 @@ class MediaSourceMediaFetcher(
                 return@run flowOfEmptyList()
             }
             combine(mediaSourceResults.map { it.results }) { lists ->
-                lists.asSequence().flatten().toList()
-            }.map { list ->
-                list.distinctBy { it.mediaId } // distinct globally by id, just to be safe
+                val seen = HashSet<String>()
+                buildList {
+                    for (list in lists) {
+                        for (media in list) if (seen.add(media.mediaId)) add(media)
+                    }
+                }
             }.flowOn(flowContext)
                 .run {
                     if (currentAniBuildConfig.isDebug && ENABLE_WATCHDOG) {
@@ -590,4 +592,16 @@ internal fun EpisodeInfo.withRequestedNumbers(request: MediaFetchRequest): Episo
     if (request.episodeId != episodeId.toString()) return this
     if (request.episodeSort == sort && request.episodeEp == ep) return this
     return copy(sort = request.episodeSort, ep = request.episodeEp)
+}
+
+/** 每次订阅独立去重，增量共享不可变列表，先到的条目保留在原位置。 */
+internal fun <T> Flow<T>.distinctSnapshotsBy(key: (T) -> String): Flow<List<T>> = flow {
+    val seen = HashSet<String>()
+    var items = persistentListOf<T>()
+    collect { item ->
+        if (seen.add(key(item))) {
+            items = items + item
+            emit(items)
+        }
+    }
 }

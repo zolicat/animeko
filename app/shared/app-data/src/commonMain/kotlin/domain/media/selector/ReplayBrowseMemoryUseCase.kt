@@ -67,7 +67,7 @@ enum class ReplayMissReason {
     /** 线路列表里按下标和名称都找不到记忆的线路. */
     CHANNEL_NOT_FOUND,
 
-    /** 目标集与记忆的集不是同一类编号, 或差不是整数. */
+    /** 目标集与记忆的集编号不兼容、缺集或重号。 */
     NUMBERING_MISMATCH,
 
     /** 按位置换算出的下标超出线路的剧集列表. */
@@ -93,11 +93,10 @@ enum class ReplayMissReason {
  * 5. 线路: `channels.getOrNull(memory.channelIndex)?.takeIf { it.name == memory.channelName }`
  *    ?: `channels.firstOrNull { it.name == memory.channelName }`; 都找不到 → 线路列表非空说明记忆已结构性失效:
  *    `selected == null` 时 `repository.removeIf(subjectId, memory)` (记忆仍等于本次读到的值时才删除: 用户可能在等待期间已重新「播放并记住」) → NotFound. 记录实际下标.
- * 6. 剧集按位置: 上次把第 k 项当作第 p 集播放, 目标第 t 集取第 k + (t − p) 项; t 与 p 须是同一类编号 (都是正片, 或同一种特殊类型)
+ * 6. 按站点集号和条目集号的对应关系定位剧集。目标和记忆必须是同一类编号
  *    且差为整数, 否则 → NotFound. 命中下标 i → `media = source.createMedia(memory.subject, channel.name, episodes[i], episodeInfo.sort)` →
  *    再次确认 `selected == null` → `mediaSelector.select(media)` → 更新记忆 → Selected.
- *    不看数据源解析出的集号: 用户「播放并记住」时确认的就是「这一项是第 p 集, 下一话播放下一项」; 站点集号与条目集号的对应五花八门
- *    (续季从 01 重新编号, 整部 OVA 条目列作 OVA01、OVA02 接在正片后面), 拿集号去比会命中别的项.
+ *    站点锚点没有可用编号时用相对位置。
  * 7. 越界 → NotFound (不记入缓存: 记忆结构有效, 只是这一集不存在, 站点之后可能更新).
  *
  * 记忆更新: `withContext(NonCancellable) { runCatching { repository.setIf(subjectId, expected = memory, memory.copy(channelIndex = 实际下标, channelName = channel.name,
@@ -161,7 +160,9 @@ class ReplayBrowseMemoryUseCaseImpl(
             val channel = channels[channelIndex]
             val episodes = channel.episodes
 
-            val index = browseEpisodeIndex(memory.episodeIndex, memory.playedAsSort, episodeInfo.sort)
+            val index = browseEpisodeIndex(
+                episodes, memory.episodeIndex, memory.playedAsSort, episodeInfo.sort, memory.sourceSort, episodeInfo.episodeId,
+            )
                 ?: return ReplayResult.NotFound(ReplayMissReason.NUMBERING_MISMATCH)
             val episode = episodes.getOrNull(index)
                 ?: return ReplayResult.NotFound(ReplayMissReason.INDEX_OUT_OF_RANGE)
@@ -201,6 +202,7 @@ class ReplayBrowseMemoryUseCaseImpl(
                         channelName = channel.name,
                         episodeIndex = episodeIndex,
                         playedAsSort = playedAsSort,
+                        sourceSort = channel.episodes[episodeIndex].episodeSort,
                     ),
                 )
                 if (!applied) {

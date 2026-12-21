@@ -142,6 +142,8 @@ data class MediaSelectorSourceTiers(
      * @since 4.9
      */
     val channelTiers: Map<String, Map<String, MediaSourceTier>> = emptyMap(),
+    /** 安装时生成的源 ID 对应的订阅名称。 */
+    val sourceNames: Map<String, String> = emptyMap(),
     val fallback: (mediaSourceId: String) -> MediaSourceTier = { MediaSourceTier.Fallback },
 ) {
     operator fun get(mediaSourceId: String): MediaSourceTier {

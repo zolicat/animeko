@@ -27,8 +27,8 @@ import me.him188.ani.datasources.api.source.BrowseSubject
  * @property channelIndex 线路在 `browseSubject` 返回列表中的下标; 回放时优先按下标且要求 [channelName] 一致.
  * @property channelName 线路标识 [BrowseChannel.name], 站点无线路概念时为 null; 下标失效时按它兜底.
  * @property episodeIndex 上次选中剧集在线路剧集列表中的位置 k.
- * @property playedAsSort 上次把该项当作条目的哪一集播放 (写入时的当前集 `EpisodeInfo.sort`) p. 回放第 t 集取第 k + (t − p) 项.
- *   不记数据源解析出的集号: 回放只按位置, 站点集号与条目集号的对应关系靠这一对 (k, p) 表达.
+ * @property playedAsSort 该项对应的条目集号.
+ * @property sourceSort 用户选中的站点集号。兼容只有位置的旧记录。
  */
 @Serializable
 data class ManualBrowseMemory(
@@ -38,6 +38,7 @@ data class ManualBrowseMemory(
     val channelName: String?,
     val episodeIndex: Int,
     val playedAsSort: EpisodeSort,
+    val sourceSort: EpisodeSort? = null,
 )
 
 @Serializable

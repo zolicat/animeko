@@ -79,11 +79,12 @@ data class ManualBrowseTarget(
      * 当前条目所在的拆分季 (服务端下发), 不是拆分季的一段时 null. 预选剧集时按它的页面规则把合并页的序号对回当前集.
      */
     val splitSeason: SplitSeason? = null,
+    val episodeId: Int = 0,
 )
 
 /**
  * 一次点选: [media] 是点选的一项作为当前集 [pickedAs] 生成的资源.
- * 宿主可用 [createMediaFor] 按位置为其他集生成同一线路的资源 (下载弹窗据此一并下载多集).
+ * 宿主可用 [createMediaFor] 按选中项的编号为其他集生成同一线路的资源 (下载弹窗据此一并下载多集).
  */
 class ManualBrowsePick(
     val media: Media,
@@ -92,13 +93,16 @@ class ManualBrowsePick(
     private val channel: BrowseChannel,
     private val episodeIndex: Int,
     val pickedAs: EpisodeSort,
+    private val episodeId: Int = 0,
 ) {
     /**
-     * 第 [sort] 集在同一线路里按位置对应的一项 (见 [browseEpisodeIndex]) 作为第 [sort] 集生成的资源.
+     * 第 [sort] 集在同一线路里对应的一项 (见 [browseEpisodeIndex]) 作为第 [sort] 集生成的资源.
      * 编号推算不出、越界或数据源生成失败时为 null.
      */
     fun createMediaFor(sort: EpisodeSort): Media? {
-        val index = browseEpisodeIndex(episodeIndex, pickedAs, sort) ?: return null
+        val index = browseEpisodeIndex(
+            channel.episodes, episodeIndex, pickedAs, sort, channel.episodes.getOrNull(episodeIndex)?.episodeSort, episodeId,
+        ) ?: return null
         val episode = channel.episodes.getOrNull(index) ?: return null
         return try {
             source.createMedia(subject, channel.name, episode, sort)
@@ -313,7 +317,10 @@ class ManualBrowseState(
             ?.takeIf { channel != null && it in channel.episodes.indices && session.userEpisodeTarget == target }
             ?: channel?.let { c ->
                 target?.let { t ->
-                    session.openedSubject?.let { subject -> preselectedEpisodeIndex(subject, c, t) }
+                    session.openedSubject?.let { subject ->
+                        val source = sources.firstOrNull { it.instanceId == selectedSourceId }
+                        preselectedEpisodeIndex(subject, c, t, source?.info?.displayName)
+                    }
                 }
             }
         ManualBrowsePresentation(
@@ -338,7 +345,9 @@ class ManualBrowseState(
     /**
      * 打开的页面 [subject] 的线路 [channel] 里默认预选的一项.
      */
-    private fun preselectedEpisodeIndex(subject: BrowseSubject, channel: BrowseChannel, target: ManualBrowseTarget): Int? =
+    private fun preselectedEpisodeIndex(
+        subject: BrowseSubject, channel: BrowseChannel, target: ManualBrowseTarget, mediaSourceName: String?,
+    ): Int? =
         preselectedBrowseEpisodeIndex(
             pageName = subject.name,
             episodes = channel.episodes,
@@ -346,6 +355,8 @@ class ManualBrowseState(
             ep = target.episodeEp,
             splitSeason = target.splitSeason,
             subjectNames = target.subjectNames,
+            episodeId = target.episodeId,
+            mediaSourceName = mediaSourceName,
         )
 
     val presentationFlow: StateFlow<ManualBrowsePresentation> = presentationSource.stateIn(
@@ -573,11 +584,12 @@ class ManualBrowseState(
                     channelName = channel.name,
                     episodeIndex = episodeIndex,
                     playedAsSort = target.episodeSort,
+                    sourceSort = episode.episodeSort,
                 )
             } else {
                 null
             }
-            val pick = ManualBrowsePick(media, instance.source, subject, channel, episodeIndex, target.episodeSort)
+            val pick = ManualBrowsePick(media, instance.source, subject, channel, episodeIndex, target.episodeSort, target.episodeId)
             val job = backgroundScope.async { onPlay(pick, memory) }
             playJob = job
             launched = true

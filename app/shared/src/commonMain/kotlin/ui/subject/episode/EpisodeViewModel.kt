@@ -486,6 +486,7 @@ open class EpisodeViewModel(
             bundle?.let {
                 ManualBrowseTarget(
                     subjectId = subjectId,
+                    episodeId = it.episodeInfo.episodeId,
                     subjectName = it.subjectInfo.nameCnOrName,
                     episodeSort = it.episodeInfo.sort,
                     episodeSortText = it.episodeInfo.sort.toString(),
@@ -636,7 +637,9 @@ open class EpisodeViewModel(
 
 
     @OptIn(UnsafeEpisodeSessionApi::class)
-    protected val recommendationsFlow = subjectInfoFlow.map { getSubjectRecommendations(it.subjectId) }
+    protected val recommendationsFlow = subjectInfoFlow.map { it.subjectId }
+        .distinctUntilChanged()
+        .mapLatest { getSubjectRecommendations(it) }
         .shareTransparentlyIn(backgroundScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
 
     @OptIn(UnsafeEpisodeSessionApi::class)

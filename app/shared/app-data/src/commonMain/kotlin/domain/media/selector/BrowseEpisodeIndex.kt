@@ -13,6 +13,7 @@ import me.him188.ani.app.data.models.subject.SplitSeason
 import me.him188.ani.app.domain.media.selector.filter.SplitSeasonPageMatcher
 import me.him188.ani.app.domain.media.selector.filter.integerOrNull
 import me.him188.ani.datasources.api.EpisodeSort
+import me.him188.ani.datasources.api.EpisodeType
 import me.him188.ani.datasources.api.source.BrowseEpisode
 
 /**
@@ -33,6 +34,44 @@ fun browseEpisodeIndex(pickedIndex: Int, pickedAs: EpisodeSort, target: EpisodeS
 }
 
 /**
+ * 用站点自己的编号加上条目的集号差，适用于倒序、站点重新编号和插入特别篇的线路。
+ * 只有锚点没有编号时按位置推算。缺集或有重号时放弃自动命中。
+ */
+fun browseEpisodeIndex(
+    episodes: List<BrowseEpisode>,
+    pickedIndex: Int,
+    pickedAs: EpisodeSort,
+    target: EpisodeSort,
+    sourceSort: EpisodeSort? = null,
+    episodeId: Int = 0,
+): Int? {
+    val delta = browseEpisodeIndex(0, pickedAs, target) ?: return null
+    val anchor = sourceSort ?: episodes.getOrNull(pickedIndex)?.episodeSort
+    if (anchor?.number == null) return (pickedIndex + delta).takeIf { it in episodes.indices }
+    fun indexOfOffset(offset: Int): Int? = episodes.indices.singleOrNull { i ->
+        val sort = episodes[i].episodeSort ?: return@singleOrNull false
+        browseEpisodeIndex(0, anchor, sort) == offset
+    }
+    if (delta == 0 && episodes.getOrNull(pickedIndex)?.episodeSort == anchor) return pickedIndex
+    // 用户主动把第 13 项当作第 12 话（或反向）时，仅在这两集之间保留纠正。
+    if (BonusEpisodeOrder.applies(episodeId) && sourceSort != null &&
+        ((pickedAs.number == 12f && target.number == 13f && anchor.number in listOf(2f, 13f)) ||
+                (pickedAs.number == 13f && target.number == 12f && anchor.number in listOf(1f, 12f)))
+    ) {
+        return indexOfOffset(-delta)
+    }
+    return indexOfOffset(delta)
+}
+
+internal fun EpisodeSort?.bonusSlot(label: String): BonusEpisodeOrder.Slot {
+    val special = this is EpisodeSort.Special
+    if (this is EpisodeSort.Special && type != EpisodeType.OVA && type != EpisodeType.SP && type != EpisodeType.OAD) {
+        return BonusEpisodeOrder.Slot(null, "")
+    }
+    return BonusEpisodeOrder.Slot(this?.number?.takeIf { it % 1f == 0f }?.toInt(), label, special)
+}
+
+/**
  * 手动查找打开一条线路时默认预选的一项: [episodes] 里对应当前集 (sort 为 [sort], ep 为 [ep]) 的下标, 没有为 null.
  *
  * 正在观看拆分季 [splitSeason] 的后半时按与自动选择相同的页面规则 ([SplitSeasonPageMatcher]) 用页名 [pageName]
@@ -50,7 +89,12 @@ fun preselectedBrowseEpisodeIndex(
     ep: EpisodeSort?,
     splitSeason: SplitSeason?,
     subjectNames: List<String>,
+    episodeId: Int = 0,
+    mediaSourceName: String? = null,
 ): Int? {
+    if (BonusEpisodeOrder.applies(episodeId)) {
+        return BonusEpisodeOrder.index(episodeId, mediaSourceName, episodes.map { it.episodeSort.bonusSlot(it.name) })
+    }
     val matcher = splitSeason?.let { SplitSeasonPageMatcher.create(it, subjectNames, sort, ep) }
     if (matcher != null) {
         val classification = matcher.classify(pageName)

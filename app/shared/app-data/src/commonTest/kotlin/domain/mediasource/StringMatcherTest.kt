@@ -17,6 +17,18 @@ import kotlin.test.assertEquals
 
 
 class StringMatcherTest {
+    @Test
+    fun `title score preserves aliases and empty name fallback per subject`() {
+        val title = TitleSimilarity(listOf("春风", "夏日"))
+        repeat(2) {
+            assertEquals(100, title.best(""))
+            assertEquals(100, title.best("夏日"))
+            assertEquals(50, title.best("夏天"))
+        }
+        assertEquals(0, TitleSimilarity(emptyList()).best("春风"))
+        assertEquals(0, TitleSimilarity(listOf("冬天")).best("夏日"))
+    }
+
 
     @Test
     fun `test empty strings`() {

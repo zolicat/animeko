@@ -58,3 +58,18 @@ object StringMatcher {
         return row.last()
     }
 }
+
+/** 同一轮筛选中，同一条目下的剧集共享标题与别名的相似度。 */
+internal class TitleSimilarity(private val names: List<String>) {
+    private val scores = HashMap<String, Int>()
+
+    fun best(title: String): Int = scores.getOrPut(title) {
+        if (title.isEmpty()) return@getOrPut 100
+        var best = 0
+        for (name in names) {
+            best = maxOf(best, StringMatcher.calculateMatchRate(name, title))
+            if (best == 100) break
+        }
+        best
+    }
+}

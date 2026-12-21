@@ -42,9 +42,14 @@ fun interface GetSubjectRecommendationUseCase : UseCase {
     suspend operator fun invoke(subjectId: Int): List<SubjectRecommendation>
 }
 
+// 播放页只展示能在应用内打开的条目。非空的 uri 在卡片点击时优先于条目 ID。
+internal fun isInAppRecommendation(subjectId: Long?, uri: String?): Boolean =
+    subjectId != null && subjectId in 1L..Int.MAX_VALUE.toLong() && uri.isNullOrBlank()
+
 class GetSubjectRecommendationUseCaseImpl(private val service: SubjectService) : GetSubjectRecommendationUseCase {
     override suspend fun invoke(subjectId: Int): List<SubjectRecommendation> {
-        return service.getSubjectRecommendations(subjectId, 15).map {
+        return service.getSubjectRecommendations(subjectId, 15).mapNotNull {
+            if (!isInAppRecommendation(it.subjectId, it.uri)) return@mapNotNull null
             SubjectRecommendation(
                 subjectId = it.subjectId,
                 name = it.subjectName,
@@ -52,7 +57,7 @@ class GetSubjectRecommendationUseCaseImpl(private val service: SubjectService) :
                 desc1 = it.desc1,
                 desc2 = it.desc2,
                 imageUrl = it.imageUrl,
-                uri = it.uri,
+                uri = null,
             )
         }
     }

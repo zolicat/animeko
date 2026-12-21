@@ -389,6 +389,7 @@ class MediaSourceManagerImpl(
         }
         MediaSelectorSourceTiers(
             tiers = arguments.associate { (id, argument) -> id to argument.tier },
+            sourceNames = arguments.associate { (id, argument) -> id to argument.name },
             channelTiers = buildMap {
                 for ((id, argument) in arguments) {
                     if (argument.channelTiers.isNotEmpty()) {

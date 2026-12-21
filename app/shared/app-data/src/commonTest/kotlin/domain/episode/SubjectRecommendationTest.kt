@@ -11,11 +11,23 @@ package me.him188.ani.app.domain.episode
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 /**
  * @see me.him188.ani.app.domain.episode.SubjectRecommendation
  */
 class SubjectRecommendationTest {
+    @Test
+    fun `only valid internal titles are shown even when an external card has a subject id`() {
+        assertTrue(isInAppRecommendation(12, null))
+        assertTrue(isInAppRecommendation(13, " "))
+        assertFalse(isInAppRecommendation(12, "https://example.invalid"))
+        assertFalse(isInAppRecommendation(null, "app://offer"))
+        assertFalse(isInAppRecommendation(0, null))
+        assertFalse(isInAppRecommendation(Long.MAX_VALUE, null))
+    }
+
     private fun recommendation(name: String, nameCn: String?) = SubjectRecommendation(
         subjectId = 1,
         name = name,

@@ -160,13 +160,13 @@ class ReplayBrowseMemoryUseCaseTest {
         assertEquals(1, collected.onChangePreference.size, "正式选择写偏好")
         assertSame(media, collected.onSelect.single().event.media)
         assertEquals(SelectOrigin.BROWSE_MEMORY, collected.onSelect.single().event.origin)
-        assertEquals(memory(episodeIndex = 3, playedAsSort = EpisodeSort(4)), fixture.repository.get(SUBJECT_ID))
+        assertEquals(memory(episodeIndex = 3, playedAsSort = EpisodeSort(4)).copy(sourceSort = EpisodeSort(4)), fixture.repository.get(SUBJECT_ID))
 
         // 再看下一集: 链式推进
         selector.unselect()
         assertTrue(fixture.useCase(SUBJECT_ID, episodeInfo(5), selector).isHit)
         assertEquals("https://example.com/play/$CHANNEL_1/4", assertNotNull(selector.selected.value).originalUrl)
-        assertEquals(memory(episodeIndex = 4, playedAsSort = EpisodeSort(5)), fixture.repository.get(SUBJECT_ID))
+        assertEquals(memory(episodeIndex = 4, playedAsSort = EpisodeSort(5)).copy(sourceSort = EpisodeSort(5)), fixture.repository.get(SUBJECT_ID))
     }
 
     @Test
@@ -183,7 +183,7 @@ class ReplayBrowseMemoryUseCaseTest {
     }
 
     @Test
-    fun `site episode numbers are ignored`() = runSimpleMediaSelectorTestSuite {
+    fun `numbered OVA episodes stay in their own sequence`() = runSimpleMediaSelectorTestSuite {
         initSubject("孤独摇滚 OVA")
         // 站点把整部 OVA 条目列在正片后面: 01..12, OVA01, OVA02, OVA03. 上次把 OVA01 当第 01 话播放.
         val source = FakeBrowsableSource().apply {
@@ -271,7 +271,7 @@ class ReplayBrowseMemoryUseCaseTest {
 
         assertEquals("https://example.com/play/$CHANNEL_1/3", assertNotNull(selector.selected.value).originalUrl)
         assertEquals(
-            memory(channelIndex = 1, channelName = CHANNEL_1, episodeIndex = 3, playedAsSort = EpisodeSort(4)),
+            memory(channelIndex = 1, channelName = CHANNEL_1, episodeIndex = 3, playedAsSort = EpisodeSort(4)).copy(sourceSort = EpisodeSort(4)),
             fixture.repository.get(SUBJECT_ID),
         )
     }

@@ -13,16 +13,18 @@ import me.him188.ani.app.data.models.preference.MediaPreference
 import me.him188.ani.app.data.models.preference.MediaPreference.Companion.ANY_FILTER
 import me.him188.ani.app.data.models.preference.MediaSelectorSettings
 import me.him188.ani.app.data.models.subject.SubjectInfo
+import me.him188.ani.app.domain.media.selector.BonusEpisodeOrder
 import me.him188.ani.app.domain.media.selector.MatchMetadata
 import me.him188.ani.app.domain.media.selector.MaybeExcludedMedia
 import me.him188.ani.app.domain.media.selector.MediaExclusionReason
 import me.him188.ani.app.domain.media.selector.MediaSelectorContext
 import me.him188.ani.app.domain.media.selector.SubtitleKindPreference
 import me.him188.ani.app.domain.media.selector.UnsafeOriginalMediaAccess
+import me.him188.ani.app.domain.media.selector.bonusSlot
 import me.him188.ani.app.domain.mediasource.MediaListFilter
 import me.him188.ani.app.domain.mediasource.MediaListFilterContext
 import me.him188.ani.app.domain.mediasource.MediaListFilters
-import me.him188.ani.app.domain.mediasource.StringMatcher
+import me.him188.ani.app.domain.mediasource.TitleSimilarity
 import me.him188.ani.app.domain.mediasource.asCandidate
 import me.him188.ani.app.domain.mediasource.codec.MediaSourceTier
 import me.him188.ani.datasources.api.EpisodeSort
@@ -34,7 +36,6 @@ import me.him188.ani.datasources.api.source.MediaSourceLocation
 import me.him188.ani.datasources.api.topic.EpisodeRange
 import me.him188.ani.datasources.api.topic.contains
 import me.him188.ani.datasources.api.topic.isSingleEpisode
-import me.him188.ani.utils.coroutines.flows.sequenceOfEmptyString
 import me.him188.ani.datasources.api.CachedMedia
 import me.him188.ani.app.data.models.episode.displayName
 
@@ -84,12 +85,14 @@ class MediaSelectorFilterSortAlgorithm {
 
         val episodeMatch = if (matchEpisode && episodeInfo != null) {
             EpisodeMatch(
+                candidates = list,
                 episodeId = episodeInfo.episodeId,
                 sort = episodeInfo.sort,
                 ep = episodeInfo.ep,
                 name = episodeInfo.displayName,
                 // OVA 条目在网页源上通常与正篇在同一页面, 剧集名为 "OVA" 或 "OVA2", 无法对应到条目的集数.
                 acceptOva = context.subjectInfo?.allNames.orEmpty().any { it.matches(REGEX_OVA_TAILING) },
+                sourceNames = context.mediaSourceTiers?.sourceNames.orEmpty(),
             )
         } else null
 
@@ -131,6 +134,11 @@ class MediaSelectorFilterSortAlgorithm {
      */
     private class NormalizedNames(val names: List<String>) {
         private val normalized = names.map { MediaListFilters.normalizeForCompare(it) }
+        val similarity = TitleSimilarity(names)
+        private val normalizedTitles = HashMap<String, String>()
+
+        fun normalize(title: String): String =
+            normalizedTitles.getOrPut(title) { MediaListFilters.normalizeForCompare(title) }
 
         /**
          * 按顺序返回第一个与 [normalizedNames] 中任一相等的原名称. [normalizedNames] 须已经过 [MediaListFilters.normalizeForCompare],
@@ -152,12 +160,27 @@ class MediaSelectorFilterSortAlgorithm {
      * 本地缓存记录的剧集是确定的: 记录了剧集 ID 就按 ID 匹配, 否则只按记录的那一集精确匹配, 免得看 SP01 时自动选中第 01 话的缓存.
      */
     private class EpisodeMatch(
+        candidates: List<Media>,
         private val episodeId: Int,
         private val sort: EpisodeSort,
         private val ep: EpisodeSort?,
         name: String,
         private val acceptOva: Boolean,
+        sourceNames: Map<String, String>,
     ) {
+        // 只在本条目的两话上建索引。不同源、页面、线路可能各自采用不同的顺序。
+        val bonusSelections: Set<Media>? = if (BonusEpisodeOrder.applies(episodeId)) {
+            candidates.filter { it.kind == MediaSourceKind.WEB }
+                .groupBy { Triple(it.mediaSourceId, it.properties.subjectName, it.properties.alliance) }
+                .values.mapNotNullTo(HashSet()) { page ->
+                    val slots = page.map {
+                        val number = it.episodeRange?.knownSorts?.take(2)?.singleOrNull()
+                        number.bonusSlot(it.properties.episodeName.orEmpty())
+                    }
+                    BonusEpisodeOrder.index(episodeId, sourceNames[page.first().mediaSourceId], slots)?.let { page[it] }
+                }
+        } else null
+
         // 太短的名字 (如 "OP", "ED") 会匹配到所有含 NCOP 之类字样的资源, 不用
         private val nameForSpecial: String? = name.trim().takeIf { sort !is EpisodeSort.Normal && it.length >= MIN_SPECIAL_NAME_LENGTH }
 
@@ -173,7 +196,12 @@ class MediaSelectorFilterSortAlgorithm {
             if (range != null) {
                 if (range.contains(sort)) return true
                 if (ep != null && range.contains(ep)) return true
-                if (acceptOva && range.knownSorts.any { it is EpisodeSort.Special && it.type == EpisodeType.OVA }) return true
+                if (acceptOva && range.knownSorts.any { entry ->
+                        if (entry !is EpisodeSort.Special || entry.type != EpisodeType.OVA) return@any false
+                        val number = entry.number ?: 1f
+                        number == sort.number || number == ep?.number
+                    }
+                ) return true
             }
             if (nameForSpecial != null && MediaListFilters.specialContains(media.originalTitle, nameForSpecial)) return true
             return false
@@ -204,9 +232,10 @@ class MediaSelectorFilterSortAlgorithm {
         val mediaSubjectName = media.properties.subjectName
         val mediaSubjectNameOrOriginalTitle = mediaSubjectName ?: media.originalTitle
         val splitSeasonMatch = splitSeasonMatcher?.match(media)
+        val bonusMatch = if (media.kind == MediaSourceKind.WEB) episodeMatch?.bonusSelections?.contains(media) else null
         // 大部分资源在前面的规则就被排除了, 用到时才处理
         val normalizedMediaSubjectName by lazy(LazyThreadSafetyMode.NONE) {
-            MediaListFilters.normalizeForCompare(mediaSubjectNameOrOriginalTitle)
+            subjectNames.normalize(mediaSubjectNameOrOriginalTitle)
         }
 
         // 由下面实现调用, 方便创建 MaybeExcludedMedia
@@ -221,6 +250,7 @@ class MediaSelectorFilterSortAlgorithm {
                     context.episodeInfo?.sort,
                     context.episodeInfo?.ep,
                     splitSeasonMatch,
+                    bonusMatch == true,
                 ),
             )
         }
@@ -232,7 +262,7 @@ class MediaSelectorFilterSortAlgorithm {
             if (splitSeasonMatch?.pageKind == SplitSeasonPageMatcher.PageKind.OTHER_SEASON) {
                 return exclude(MediaExclusionReason.FromSeriesSeason)
             }
-            val matches = splitSeasonMatch?.matched ?: episodeMatch.matches(media)
+            val matches = bonusMatch ?: splitSeasonMatch?.matched ?: episodeMatch.matches(media)
             if (!matches) return exclude(MediaExclusionReason.EpisodeMismatch(media.episodeRange))
         }
 
@@ -281,7 +311,7 @@ class MediaSelectorFilterSortAlgorithm {
                     val mediaSubjectNameSeasonSimplified = mediaSubjectName.replace(SEASON_TAILING, $$"${season}")
                     val seriesName = seriesSubjectNames.firstEqualOrNull(
                         normalizedMediaSubjectName,
-                        MediaListFilters.normalizeForCompare(mediaSubjectNameSeasonSimplified),
+                        subjectNames.normalize(mediaSubjectNameSeasonSimplified),
                     )
                     if (seriesName != null) {
                         // 排除特殊字符后精确匹配到了是其他季度的名称.
@@ -326,7 +356,7 @@ class MediaSelectorFilterSortAlgorithm {
                                 override val subjectName: String get() = subjectNameForMatching ?: mediaSubjectNameOrOriginalTitle
                             },
                         )
-                        if (media.episodeRange?.contains(EpisodeSort("OVA")) == true) {
+                        if (media.episodeRange?.knownSorts?.any { it is EpisodeSort.Special && it.type == EpisodeType.OVA } == true) {
                             // 如果数据源搜到了 OVA 剧集, 那就额外匹配一次 subject name 加上 "OVA" 的情况.
                             val propName = media.properties.subjectName ?: return@with false
                             val ovaContains = mediaListFilterContext.applyOn(
@@ -361,13 +391,16 @@ class MediaSelectorFilterSortAlgorithm {
         contextEpisodeSort: EpisodeSort?,
         contextEpisodeEp: EpisodeSort?,
         splitSeasonMatch: SplitSeasonEpisodeMatcher.Result?,
+        bonusMatched: Boolean,
     ) = MatchMetadata(
         subjectMatchKind = if (splitSeasonMatch?.exact == true || contextSubjectNames.anyEquals(normalizedMediaSubjectName)) {
             MatchMetadata.SubjectMatchKind.EXACT
         } else {
             MatchMetadata.SubjectMatchKind.FUZZY
         },
-        episodeMatchKind = if (splitSeasonMatch != null) {
+        episodeMatchKind = if (bonusMatched) {
+            MatchMetadata.EpisodeMatchKind.EP
+        } else if (splitSeasonMatch != null) {
             splitSeasonMatch.episodeMatchKind
         } else if (mediaEpisodeRange != null) {
             when {
@@ -386,9 +419,7 @@ class MediaSelectorFilterSortAlgorithm {
         } else {
             MatchMetadata.EpisodeMatchKind.NONE
         },
-        similarity = (contextSubjectNames.names.asSequence() + sequenceOfEmptyString())
-            .map { StringMatcher.calculateMatchRate(it, mediaSubjectName) }
-            .max(),
+        similarity = contextSubjectNames.similarity.best(mediaSubjectName),
     )
 
     ///////////////////////////////////////////////////////////////////////////

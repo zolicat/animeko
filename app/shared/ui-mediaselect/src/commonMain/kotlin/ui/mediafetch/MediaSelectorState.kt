@@ -60,6 +60,24 @@ import me.him188.ani.utils.coroutines.flows.combine
 import me.him188.ani.utils.coroutines.flows.flowOfEmptyList
 import me.him188.ani.utils.platform.annotations.TestOnly
 
+internal fun <T> failedSourcesLast(sources: List<T>, failed: Array<Boolean>): List<T> = buildList(sources.size) {
+    for (i in sources.indices) if (!failed[i]) add(sources[i])
+    for (i in sources.indices) if (failed[i]) add(sources[i])
+}
+
+internal fun indexWebChannels(candidates: List<MaybeExcludedMedia>): Map<String, List<WebSourceChannel>> {
+    val bySource = HashMap<String, MutableMap<String, WebSourceChannel>>()
+    for (candidate in candidates) {
+        val media = candidate.result ?: continue
+        if (!candidate.isPerfectMatch()) continue
+        val channels = bySource.getOrPut(media.mediaSourceId) { linkedMapOf() }
+        // 每条线路保留排序靠前的首个精确匹配.
+        val line = media.properties.alliance
+        channels.getOrPut(line) { WebSourceChannel(line, original = media) }
+    }
+    return bySource.mapValues { (_, channels) -> channels.values.toList() }
+}
+
 // todo: shit
 @Composable
 fun rememberMediaSelectorState(
@@ -266,50 +284,25 @@ class MediaSelectorState(
         var isFirstCollect = true
 
         val sortedResultsFlow = mediaSourceFetchResults.flatMapLatest { results ->
-            if (results.isEmpty()) return@flatMapLatest flowOfEmptyList()
-
-            // 按顺序排序
-            val sorted = results.filter { it.kind == MediaSourceKind.WEB } // 只使用 WEB
-
-            // 监控状态, 把错误的放到最后
-            combine(results.map { it.state }) { states ->
-                sorted.sortedBy {
-                    val state = states.getOrNull(results.indexOf(it))
-                        ?: return@sortedBy 0 // should not happen. Just defensive
-                    if (state is MediaSourceFetchState.Failed) {
-                        1 // 错误的放后面
-                    } else {
-                        -1
-                    }
-                }
+            val web = results.filter { it.kind == MediaSourceKind.WEB }
+            if (web.isEmpty()) return@flatMapLatest flowOfEmptyList<MediaSourceFetchResult>()
+            val failures = web.map { source ->
+                source.state.map { it is MediaSourceFetchState.Failed }.distinctUntilChanged()
             }
+            combine(failures) { failed -> failedSourcesLast(web, failed) }
         }
 
         return combine(
             sortedResultsFlow.distinctUntilChanged(),
-            mediaSelector.filteredCandidates,
+            mediaSelector.filteredCandidates.map { indexWebChannels(it) },
             resolvingCaptchaInstanceIds,
-        ) { sources, mediaList, resolvingCaptchaInstanceIds ->
-            Triple(sources, mediaList, resolvingCaptchaInstanceIds)
-        }.flatMapLatest { (sources, allMediaList, resolvingCaptchaInstanceIds) ->
+        ) { sources, channelsBySource, resolvingCaptchaInstanceIds ->
+            Triple(sources, channelsBySource, resolvingCaptchaInstanceIds)
+        }.flatMapLatest { (sources, channelsBySource, resolvingCaptchaInstanceIds) ->
             val showWebSources = sources.map { source ->
-
-                // 属于这个数据源的 medias
-                val myMediaList = allMediaList
-                    .asSequence()
-                    .filter {
-                        // Filter medias that are from this source
-                        it.result?.mediaSourceId == source.mediaSourceId // null result gives `false` and is hence excluded
-                    }
-                    .filter {
-                        // Take only exact matches
-                        it.isPerfectMatch()
-                    }
-                    .mapNotNull { it.result }
-
                 createWebSourceFlow(
                     source,
-                    myMediaList,
+                    channelsBySource[source.mediaSourceId].orEmpty(),
                     delayToOvercomeCacheIssue = isFirstCollect,
                     resolvingCaptchaInstanceIds = resolvingCaptchaInstanceIds,
                 ).also {
@@ -330,14 +323,10 @@ class MediaSelectorState(
 
     private fun createWebSourceFlow(
         source: MediaSourceFetchResult,
-        myMediaList: Sequence<Media>,
+        channels: List<WebSourceChannel>,
         delayToOvercomeCacheIssue: Boolean,
         resolvingCaptchaInstanceIds: Set<String>,
     ) = source.state.combine(preferredWebMediaSource) { a, b -> a to b }.map { (state, preferred) ->
-        // 每条线路一个芯片: 同一线路的多个资源取排序靠前的一个.
-        val channels = myMediaList.distinctBy { it.properties.alliance }.map { media ->
-            WebSourceChannel(media.properties.alliance, original = media)
-        }.toList()
         val captchaRequest = (state as? MediaSourceFetchState.CaptchaRequired)?.request
         val rateLimitedUntil = (state as? MediaSourceFetchState.RateLimited)?.retryAt
 

@@ -28,6 +28,50 @@ class BrowseEpisodeIndexTest {
 
     private fun episode(raw: String): BrowseEpisode = BrowseEpisode(name = raw, url = "https://example.com/play/$raw", episodeSort = EpisodeSort(raw))
 
+    @Test
+    fun `remembered source number survives sorting changes and inserted specials`() {
+        val channel = listOf(episode("13"), episode("SP01"), episode("12"))
+        assertEquals(0, browseEpisodeIndex(channel, 0, EpisodeSort(12), EpisodeSort(13), EpisodeSort(12)))
+        assertEquals(2, browseEpisodeIndex(channel, 1, EpisodeSort(13), EpisodeSort(12), EpisodeSort(13)))
+        assertEquals(2, browseEpisodeIndex(channel, 0, EpisodeSort(12), EpisodeSort(12), EpisodeSort(12)))
+    }
+
+    @Test
+    fun `missing duplicated and unrelated numbers never substitute the neighbouring row`() {
+        assertNull(browseEpisodeIndex(episodes(listOf(12, 14)), 0, EpisodeSort(12), EpisodeSort(13)))
+        assertNull(browseEpisodeIndex(episodes(listOf(12, 13, 13)), 0, EpisodeSort(12), EpisodeSort(13)))
+        assertNull(browseEpisodeIndex(episodes(1..2), 1, EpisodeSort(12), EpisodeSort(13), EpisodeSort(2)))
+        assertEquals(0, browseEpisodeIndex(episodes(1..2), 1, EpisodeSort(12), EpisodeSort(13), EpisodeSort(2), 1435646))
+        assertEquals(1, browseEpisodeIndex(episodes(12..13), 0, EpisodeSort(13), EpisodeSort(12), EpisodeSort(12), 1435645))
+    }
+
+    @Test
+    fun `bonus episodes respect source and explicit titles`() {
+        val haixing = "海星动漫"
+        fun selected(id: Int, source: String, channel: List<BrowseEpisode>): Int? =
+            preselectedBrowseEpisodeIndex(
+                "BONUS STAGE", channel, EpisodeSort(if (id == 1435645) 12 else 13), null, null, emptyList(), id, source,
+            )
+        assertEquals(1, selected(1435645, haixing, episodes(12..13)))
+        assertEquals(1, selected(1435645, " 海星動漫 ", episodes(12..13)))
+        assertEquals(0, selected(1435645, "非海星动漫", episodes(12..13)))
+        assertEquals(0, selected(1435646, haixing, episodes(12..13)))
+        assertNull(selected(1435645, haixing, episodes(12..12)))
+        assertEquals(1, selected(1435645, haixing, listOf(BrowseEpisode("第12集", "a"), BrowseEpisode("第13集", "b"))))
+        assertEquals(0, selected(1435645, "other", episodes(12..13)))
+        assertEquals(1, selected(1435646, "other", episodes(1..2)))
+        assertEquals(11, selected(1435645, "other", episodes(1..13)))
+        assertNull(selected(1435645, "other", episodes(1..11)))
+        assertNull(selected(1435645, "other", episodes(listOf(12, 12, 13))))
+        val titles = listOf(
+            BrowseEpisode("第12集 レッドストリーム・エクスプロージョン！", "a", EpisodeSort(12)),
+            BrowseEpisode("第13集 偽者注意！", "b", EpisodeSort(13)),
+        )
+        assertEquals(0, selected(1435645, haixing, titles))
+        assertEquals(1, selected(1435646, haixing, titles))
+        assertEquals(1, selected(0, haixing, episodes(12..13)))
+    }
+
     /**
      * 正在观看 [series] 里条目 [selfId] 的 sort 为 [sort]、ep 为 [ep] 的一集, 打开页面 [pageName] 时预选的下标.
      */

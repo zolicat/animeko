@@ -16,13 +16,47 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import me.him188.ani.app.domain.media.TestMediaList
+import me.him188.ani.app.domain.media.selector.MatchMetadata
+import me.him188.ani.app.domain.media.selector.MaybeExcludedMedia
+import me.him188.ani.app.domain.media.selector.MediaExclusionReason
+import me.him188.ani.app.domain.media.selector.TestMatchMetadata
 import me.him188.ani.datasources.api.Media
 import me.him188.ani.utils.platform.annotations.TestOnly
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertSame
 
 @OptIn(TestOnly::class)
 class MediaSelectorStateSelectTest {
+    @Test
+    fun `failed sources move to the end without reordering either group`() {
+        val sources = listOf("a", "b", "c", "d")
+        assertEquals(listOf("b", "d", "a", "c"), failedSourcesLast(sources, arrayOf(true, false, true, false)))
+        assertEquals(sources, failedSourcesLast(sources, Array(4) { true }))
+        assertEquals(sources, failedSourcesLast(sources, Array(4) { false }))
+    }
+
+    @Test
+    fun `web channels keep the first exact match per source and line in candidate order`() {
+        val first = TestMediaList.first().copy(mediaSourceId = "a")
+        val other = first.copy(mediaId = "other", mediaSourceId = "b")
+        val second = first.copy(mediaId = "second", properties = first.properties.copy(alliance = "second line"))
+        val duplicate = first.copy(mediaId = "duplicate")
+        val fuzzy = TestMatchMetadata.copy(subjectMatchKind = MatchMetadata.SubjectMatchKind.FUZZY)
+        val channels = indexWebChannels(
+            listOf(
+                MaybeExcludedMedia.Excluded(duplicate, MediaExclusionReason.SubjectNameMismatch),
+                MaybeExcludedMedia.Included(duplicate, fuzzy),
+                MaybeExcludedMedia.Included(first, TestMatchMetadata),
+                MaybeExcludedMedia.Included(other, TestMatchMetadata),
+                MaybeExcludedMedia.Included(second, TestMatchMetadata),
+                MaybeExcludedMedia.Included(duplicate, TestMatchMetadata),
+            ),
+        )
+        assertEquals(listOf(first, second), channels.getValue("a").map { it.original })
+        assertSame(other, channels.getValue("b").single().original)
+    }
+
     @Test
     fun `user select is reported after the media is selected`() = runTest {
         val stateScope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob())

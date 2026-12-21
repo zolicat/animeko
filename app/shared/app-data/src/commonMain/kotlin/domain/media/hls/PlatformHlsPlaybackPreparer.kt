@@ -37,6 +37,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -347,6 +348,7 @@ private class LocalHlsProxySession private constructor(
             // 让这一片下完 (播放器的请求会直接等它, 见 serveSegment), 只是不再开始新的. 直接取消的话播放器得从头重下.
             prefetchStopRequested = true
             prefetchTargetUris = emptyList()
+            segmentCache.pin(emptyList())
             prefetchProgressFlow.value = emptyList()
             return
         }
@@ -356,7 +358,7 @@ private class LocalHlsProxySession private constructor(
         prefetchTargetUris = targetUris
         range!!
         logger.info { "HLS prefetch $range -> segments ${targets.first().index}..${targets.last().index}" }
-        segmentCache.pin(targets.map { it.remoteUri })
+        segmentCache.pin(targetUris)
         prefetchProgressFlow.value = targets.map { segment ->
             val state = if (segmentCache.isComplete(segment.remoteUri)) ChunkState.DONE else ChunkState.DOWNLOADING
             PrefetchSegmentInfo(segment.timeRange, state)
@@ -834,6 +836,7 @@ private class LocalHlsProxySession private constructor(
      * 取回分片开头 [PTS_PROBE_BYTES] 字节, 解出首个视频 PTS (90kHz 刻度). 失败返回 `null`.
      */
     private suspend fun probeFirstPtsTicks(uri: String): Long? {
+        segmentCache.getCompleted(uri)?.let { cachedProbePts(it) }?.let { return it }
         return try {
             client.prepareGet(uri) {
                 expectSuccess = false
@@ -844,14 +847,7 @@ private class LocalHlsProxySession private constructor(
                 if (response.status.value !in 200..299) return@execute null
                 // 源站不支持 Range 时会回整个分片, 读满开头就断开, 不把几 MB 的分片下完
                 val channel = response.bodyAsChannel()
-                val head = ByteArray(PTS_PROBE_BYTES)
-                var length = 0
-                while (length < head.size) {
-                    val read = channel.readAvailable(head, length, head.size - length)
-                    if (read < 0) break
-                    length += read
-                }
-                TsPacketReader.firstPts(head, 0, length)
+                readProbePts { buffer, offset, length -> channel.readAvailable(buffer, offset, length) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -986,9 +982,7 @@ private class LocalHlsProxySession private constructor(
         val shiftTicks: Deferred<Long?> by lazy {
             scope.async {
                 val shift = withTimeoutOrNull(PTS_PROBE_SAFETY_CAP) {
-                    val groupPts = firstPtsTicks(groupFirstUri).await() ?: return@withTimeoutOrNull null
-                    val referencePts = firstPtsTicks(referenceFirstUri).await() ?: return@withTimeoutOrNull null
-                    TsTimestampRewriter.spliceShiftTicks(groupStartMillis, groupPts, referencePts)
+                    probeSpliceShift(groupStartMillis, groupFirstUri, referenceFirstUri, ::firstPtsTicks)
                 }
                 if (shift == null) {
                     logger.warn { "HLS first PTS unavailable; timestamps of the group starting at $groupFirstUri are left as is" }
@@ -1080,7 +1074,7 @@ private class LocalHlsProxySession private constructor(
 /**
  * 预缓存分片的内存缓存, 按 URI 索引. 正在下载的分片以 [Deferred] 形式存在, 便于播放器请求时等待其完成而不是重复下载.
  */
-private class SegmentCache(private val maxBytes: Long) {
+internal class SegmentCache(private val maxBytes: Long) {
     private class Entry(val deferred: kotlinx.coroutines.CompletableDeferred<ByteArray>) {
         val bytes: ByteArray? get() = if (deferred.isCompleted && !deferred.isCancelled) deferred.getCompleted() else null
     }
@@ -1092,7 +1086,10 @@ private class SegmentCache(private val maxBytes: Long) {
     private var pinned: Set<String> = emptySet()
     private var totalBytes = 0L
 
-    fun pin(uris: List<String>) = synchronized(lock) { pinned = uris.toSet() }
+    fun pin(uris: List<String>) = synchronized(lock) {
+        pinned = uris.toSet()
+        evictLocked()
+    }
 
     /** 取出 [uri] 并标记为最近使用. */
     private fun touchLocked(uri: String): Entry? {
@@ -1107,7 +1104,12 @@ private class SegmentCache(private val maxBytes: Long) {
 
     suspend fun awaitInFlight(uri: String): ByteArray? {
         val deferred = synchronized(lock) { touchLocked(uri)?.deferred } ?: return null
-        return runCatching { deferred.await() }.getOrNull()
+        return try {
+            deferred.await()
+        } catch (e: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)

@@ -26,6 +26,7 @@ import me.him188.ani.app.domain.media.selector.testFramework.tier
 import me.him188.ani.datasources.api.Media
 import me.him188.ani.datasources.api.source.MediaSourceKind.LocalCache
 import me.him188.ani.datasources.api.source.MediaSourceKind.WEB
+import me.him188.ani.datasources.api.topic.ResourceLocation
 import me.him188.ani.test.DisabledOnNative
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -37,6 +38,35 @@ import kotlin.time.Duration.Companion.seconds
 
 @DisabledOnNative
 class MediaAutoSelectorWebTest {
+    @Test
+    fun `startup commits only the resolved winner and skips duplicate sites`() = runFetchMediaSelectorTestSuite {
+        initWeb()
+        val (_, session, sources) = configureFetchSession {
+            object {
+                val a by web { tier = 1 }
+                val b by web { tier = 1 }
+                val c by web { tier = 1 }
+                val other by web { tier = 1 }
+            }
+        }
+        fun route(site: String) = media(kind = WEB, subjectName = "Example Series")
+            .copy(download = ResourceLocation.WebVideo("https://$site/play"))
+        sources.a.complete(route("a.test"))
+        sources.b.complete(route("b.test"))
+        sources.c.complete(route("c.test"))
+        sources.other.complete(route("www.a.test"))
+        var routes: List<Media> = emptyList()
+        val result = MediaAutoSelector(selector) {
+            assertNull(selector.selected.value)
+            routes = it
+            it.last()
+        }.select(session, MediaAutoSelector.Config(web = MediaAutoSelector.Web(preferenceApi.sourceTiers!!)))
+        assertEquals(3, routes.size)
+        assertEquals(3, routes.map { streamHost(it.download.uri) }.distinct().size)
+        assertEquals(routes.last(), result.selectedMedia)
+        assertEquals(routes.last(), selector.selected.value)
+    }
+
     @Test
     fun `exact T0 at eight seconds beats an earlier fuzzy source`() = runFetchMediaSelectorTestSuite(cachingEnabled = true) {
         initWeb()

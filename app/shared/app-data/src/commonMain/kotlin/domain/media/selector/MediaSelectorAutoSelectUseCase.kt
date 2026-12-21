@@ -16,6 +16,7 @@ import me.him188.ani.app.domain.mediasource.GetPreferredWebMediaSourceUseCase
 import me.him188.ani.app.domain.settings.GetMediaSelectorSettingsFlowUseCase
 import me.him188.ani.app.domain.usecase.GlobalKoin
 import me.him188.ani.app.domain.usecase.UseCase
+import me.him188.ani.datasources.api.Media
 import me.him188.ani.datasources.api.source.MediaSourceKind
 import org.koin.core.Koin
 import org.koin.core.component.KoinComponent
@@ -26,6 +27,12 @@ interface MediaSelectorAutoSelectUseCase : UseCase {
      * @return 这次自动选择的结果.
      */
     suspend operator fun invoke(session: MediaFetchSession, mediaSelector: MediaSelector): MediaAutoSelectOutcome
+
+    suspend fun selectForPlayback(
+        session: MediaFetchSession,
+        mediaSelector: MediaSelector,
+        resolveWeb: (suspend (List<Media>) -> Media)?,
+    ): MediaAutoSelectOutcome = invoke(session, mediaSelector)
 }
 
 class MediaSelectorAutoSelectUseCaseImpl(
@@ -35,7 +42,14 @@ class MediaSelectorAutoSelectUseCaseImpl(
     private val getMediaSelectorSourceTiers: GetMediaSelectorSourceTiersUseCase by inject()
     private val getPreferredWebMediaSource: GetPreferredWebMediaSourceUseCase by inject()
 
-    override suspend fun invoke(session: MediaFetchSession, mediaSelector: MediaSelector): MediaAutoSelectOutcome {
+    override suspend fun invoke(session: MediaFetchSession, mediaSelector: MediaSelector): MediaAutoSelectOutcome =
+        selectForPlayback(session, mediaSelector, null)
+
+    override suspend fun selectForPlayback(
+        session: MediaFetchSession,
+        mediaSelector: MediaSelector,
+        resolveWeb: (suspend (List<Media>) -> Media)?,
+    ): MediaAutoSelectOutcome {
         val settings = getMediaSelectorSettingsFlow().first()
         // #355 Restore a temporarily enabled source using the merged media preference.
         // Enable it before selecting: a disabled source counts as finished, and once every Web source has finished
@@ -46,7 +60,7 @@ class MediaSelectorAutoSelectUseCaseImpl(
         }
 
         val subjectId = session.request.first().subjectId.toIntOrNull()
-        return MediaAutoSelector(mediaSelector).select(
+        return MediaAutoSelector(mediaSelector, resolveWeb.takeIf { settings.fastSelectWebKind }).select(
             session,
             MediaAutoSelector.Config(
                 preferredSourceId = subjectId?.let { getPreferredWebMediaSource(it).first() },

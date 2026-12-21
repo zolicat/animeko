@@ -26,6 +26,7 @@ import me.him188.ani.app.domain.media.hls.HlsPlaybackProxySession
 import me.him188.ani.app.domain.media.player.prefetch.MediaPrefetchController
 import me.him188.ani.app.domain.media.fetch.MediaFetchSession
 import me.him188.ani.app.domain.media.player.data.TorrentMediaData
+import me.him188.ani.app.domain.media.player.data.MediaDataProvider
 import me.him188.ani.app.domain.media.resolver.EpisodeMetadata
 import me.him188.ani.app.domain.media.resolver.MediaResolutionException
 import me.him188.ani.app.domain.media.resolver.MediaResolver
@@ -56,7 +57,9 @@ import kotlin.time.TimeSource
 class MediaFetchSelectBundle(
     val mediaFetchSession: MediaFetchSession,
     val mediaSelector: MediaSelector,
-)
+) {
+    internal val webStart = WebPlaybackStart()
+}
 
 // episodeId 改变, 需要全部清空
 // 如果 episodeId 不变, 但是 EpisodeCollectionInfo 变了, 只需要更新一些信息.
@@ -125,6 +128,7 @@ class PlayerSession(
         episodeInfo: EpisodeMetadata,
         startPositionMillis: Long = 0L,
         listener: MediaLoadListener = MediaLoadListener.Noop,
+        resolved: Result<MediaDataProvider<MediaData>>? = null,
     ) = coroutineScope {
         val backgroundScope = this
         _videoLoadingStateFlow.value = VideoLoadingState.Initial // 避免一直显示已取消 (.Cancelled)
@@ -144,10 +148,7 @@ class PlayerSession(
         try {
             _videoLoadingStateFlow.value = VideoLoadingState.ResolvingSource
             listener.onResolveStart(mediaResolver.resolverFor(media)?.let { it::class.simpleName })
-            val source = mediaResolver.resolve(
-                media,
-                episodeInfo,
-            )
+            val source = resolved?.getOrThrow() ?: mediaResolver.resolve(media, episodeInfo)
             val resolvedEngineKey = (source as? TorrentBackedMediaDataProvider)?.engineKey
             _videoLoadingStateFlow.compareAndSet(
                 VideoLoadingState.ResolvingSource,

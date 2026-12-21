@@ -33,6 +33,9 @@ interface MediaResolver {
      */
     fun supports(media: Media): Boolean
 
+    /** Each concurrent request must own its extraction state and support cancellation. */
+    val supportsConcurrentResolution: Boolean get() = false
+
     /**
      * 实际负责解析 [media] 的解析器: 对单个解析器是它自己 (若支持), 对组合解析器是链中第一个支持的. 都不支持时为 `null`.
      */

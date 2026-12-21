@@ -16,6 +16,7 @@ import me.him188.ani.app.data.models.episode.EpisodeInfo
 import me.him188.ani.app.domain.episode.EpisodeSession
 import me.him188.ani.app.domain.media.fetch.MediaFetchSession
 import me.him188.ani.app.domain.media.fetch.awaitCompletedResults
+import me.him188.ani.app.domain.media.resolver.MediaResolver
 import me.him188.ani.app.domain.media.selector.MaybeExcludedMedia
 import me.him188.ani.app.domain.media.selector.MediaAutoSelectExhaustCause
 import me.him188.ani.app.domain.media.selector.MediaAutoSelectOutcome
@@ -59,6 +60,7 @@ class AutoSelectExtension(
 ) : PlayerExtension("AutoSelect") {
     private val mediaSelectorAutoSelectUseCase: MediaSelectorAutoSelectUseCase by koin.inject()
     private val replayBrowseMemory: ReplayBrowseMemoryUseCase by koin.inject()
+    private val mediaResolver: MediaResolver by koin.inject()
 
     override fun onStart(
         episodeSession: EpisodeSession,
@@ -81,7 +83,14 @@ class AutoSelectExtension(
                             && !hasLocalCacheForEpisode(fetchSelect.mediaFetchSession, fetchSelect.mediaSelector)
                             && replayBrowseMemory(episodeInfo, fetchSelect.mediaSelector, report)
                     if (!replayed) {
-                        report.onAutoSelected(mediaSelectorAutoSelectUseCase(fetchSelect.mediaFetchSession, fetchSelect.mediaSelector))
+                        val selector = fetchSelect.mediaSelector
+                        val outcome = mediaSelectorAutoSelectUseCase.selectForPlayback(
+                            fetchSelect.mediaFetchSession, selector,
+                        ) { routes ->
+                            if (episodeInfo == null) routes.first()
+                            else fetchSelect.webStart.choose(routes, episodeInfo, mediaResolver, selector.selected)
+                        }
+                        report.onAutoSelected(outcome)
                     }
                 } finally {
                     report.recordIfNeeded()

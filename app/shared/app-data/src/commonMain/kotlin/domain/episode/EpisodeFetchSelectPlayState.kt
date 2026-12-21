@@ -393,6 +393,7 @@ class EpisodeFetchSelectPlayState(
                                 media,
                                 episodeInfo.toEpisodeMetadata(),
                                 startPositionMillis(episodeInfo.episodeId),
+                                resolved = fetchSelect.webStart.take(episodeInfo.episodeId, media),
                                 listener = PlayFlowMediaLoadListener(playFlow, episodeSession.playFlowEpisode, media) {
                                     // 切集时第 1 步就取消 session scope, 此时 episodeSessionFlow 里还是旧 session; 用户换源只取消内层的收集, scope 仍然活着
                                     when {

@@ -61,6 +61,8 @@ class IosWebMediaResolver(
         private val logger = logger<IosWebMediaResolver>()
     }
 
+    override val supportsConcurrentResolution: Boolean get() = true
+
     override fun supports(media: Media): Boolean {
         // API 签发地址的网页视频由 ApiVideoMediaResolver 解析, 不打开页面
         return (media.download as? ResourceLocation.WebVideo)?.isResolvedByApi == false
@@ -73,14 +75,11 @@ class IosWebMediaResolver(
     override suspend fun resolve(media: Media, episode: EpisodeMetadata): MediaDataProvider<MediaData> {
         if (!supports(media)) throw UnsupportedMediaException(media)
 
+        val allMatchers = matcherLoader.loadMatchers(media.mediaSourceId)
+        if (allMatchers.isEmpty()) throw MediaResolutionException(ResolutionFailures.NO_MATCHING_RESOURCE)
+        logger.info { "Loaded ${allMatchers.size} matchers" }
         val resolverSettings = settingsRepository.videoResolverSettings.flow.first()
         val extractor = IosWebViewVideoExtractor(resolverSettings.effectiveResourceExtractionTimeoutMillis)
-        // Gather all matchers: from the media source + from the classpath
-        val matchersFromMediaSource = matcherLoader.loadMatchers(media.mediaSourceId)
-
-        logger.info { "Loaded matchers: ${matchersFromMediaSource.joinToString(", ")}" }
-
-        val allMatchers = matchersFromMediaSource
         val context = WebVideoMatcherContext(media)
 
         fun match(url: String): WebVideoMatcher.MatchResult? {
@@ -94,25 +93,20 @@ class IosWebMediaResolver(
         val config = allMatchers.fold(WebViewConfig.Empty) { acc, matcher ->
             matcher.patchConfig(acc)
         }
-        logger.info { "Final config: $config" }
-
         var video: WebVideo? = null
-        withContext(Dispatchers.Default) {
-            withContext(Dispatchers.Main) { extractor }.getVideoResourceUrl(
-                context = this@IosWebMediaResolver.iosContext,
-                pageUrl = media.download.uri,
-                config = config,
-            ) {
-                when (val result = match(it)) {
-                    WebVideoMatcher.MatchResult.Continue -> WebViewVideoExtractor.Instruction.Continue
-                    is WebVideoMatcher.MatchResult.Matched -> {
-                        video = result.video
-                        WebViewVideoExtractor.Instruction.FoundResource
-                    }
-
-                    WebVideoMatcher.MatchResult.LoadPage -> WebViewVideoExtractor.Instruction.LoadPage
-                    null -> WebViewVideoExtractor.Instruction.Continue
+        extractor.getVideoResourceUrl(
+            context = iosContext,
+            pageUrl = media.download.uri,
+            config = config,
+        ) {
+            when (val result = match(it)) {
+                WebVideoMatcher.MatchResult.Continue, null -> WebViewVideoExtractor.Instruction.Continue
+                is WebVideoMatcher.MatchResult.Matched -> {
+                    video = result.video
+                    WebViewVideoExtractor.Instruction.FoundResource
                 }
+
+                WebVideoMatcher.MatchResult.LoadPage -> WebViewVideoExtractor.Instruction.LoadPage
             }
         } ?: throw MediaResolutionException(ResolutionFailures.NO_MATCHING_RESOURCE)
 
@@ -181,7 +175,6 @@ class IosWebViewVideoExtractor(
                     ) {
                         try {
                             val body = didReceiveScriptMessage.body.toString()
-                            logger.info { "JS -> Native: $body" }
                             currentHandler?.handleInterceptedUrl(body)
                         } catch (e: Throwable) {
                             logger.warn(e) { "Error in script message handler" }
@@ -191,9 +184,7 @@ class IosWebViewVideoExtractor(
                 name = "AniIntercept",
             )
 
-            // Insert a small test to ensure the script actually runs
             val injectionScript = """
-            console.log("[AniIntercept] Script injected at documentStart.");
             (function() {
                 function reportUrl(value) {
                     try {
@@ -216,14 +207,12 @@ class IosWebViewVideoExtractor(
                 const oldFetch = window.fetch;
                 window.fetch = function() {
                     const url = arguments[0];
-                    console.log("[AniIntercept] fetch called:", url);
                     reportUrl(url);
                     return oldFetch.apply(this, arguments);
                 };
 
                 const oldOpen = XMLHttpRequest.prototype.open;
                 XMLHttpRequest.prototype.open = function(method, url) {
-                    console.log("[AniIntercept] XHR open:", url);
                     reportUrl(url);
                     return oldOpen.apply(this, arguments);
                 };
@@ -286,7 +275,6 @@ class IosWebViewVideoExtractor(
         private val deferred = CompletableDeferred<WebResource>()
 
         suspend fun run(): WebResource? {
-            logger.info { "Starting webview for $pageUrl" }
             webView.setCustomUserAgent(
                 config.userAgent
                     ?: ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
@@ -300,7 +288,6 @@ class IosWebViewVideoExtractor(
                 // Set up the WKNavigationDelegate to intercept main-frame navigations
                 webView.navigationDelegate = navDelegate
 
-                logger.info { "Loading page: $pageUrl" }
                 webView.loadRequest(NSURLRequest.requestWithURL(NSURL(string = pageUrl)))
 
                 val result = withTimeoutOrNull(timeoutMillis) {
@@ -322,7 +309,7 @@ class IosWebViewVideoExtractor(
             return try {
                 doHandleUrl(url)
             } catch (e: Throwable) {
-                logger.warn(e) { "Failed to handle intercepted URL: $url" }
+                logger.warn { "Failed to handle intercepted URL: ${e::class.simpleName}" }
                 null
             }
         }
@@ -332,30 +319,21 @@ class IosWebViewVideoExtractor(
             if (deferred.isCompleted) return WKNavigationActionPolicy.WKNavigationActionPolicyAllow
 
             val currentWebViewUrl = webView.URL?.absoluteString ?: pageUrl
-            val url = UrlHelpers.computeAbsoluteUrlOrNull(currentWebViewUrl, rawUrl)
-            if (url == null) {
-                logger.warn { "Ignoring invalid intercepted URL: $rawUrl (base: $currentWebViewUrl)" }
-                return null
-            }
+            val url = UrlHelpers.computeAbsoluteUrlOrNull(currentWebViewUrl, rawUrl) ?: return null
 
-            if (handledUrls.contains(url)) {
-                logger.info { "Already handled url: $url" }
+            if (!handledUrls.add(url)) {
                 return WKNavigationActionPolicy.WKNavigationActionPolicyAllow
             }
-            handledUrls.add(url)
 
-            logger.info { "Processing url: $url" }
             val instruction = resourceMatcher(url)
             when (instruction) {
                 WebViewVideoExtractor.Instruction.Continue -> Unit
                 WebViewVideoExtractor.Instruction.FoundResource -> {
-                    logger.info { "Found resource: $url" }
                     deferred.complete(WebResource(url))
                     return WKNavigationActionPolicy.WKNavigationActionPolicyCancel
                 }
 
                 WebViewVideoExtractor.Instruction.LoadPage -> {
-                    logger.info { "Load nested page: $url" }
                     webView.stopLoading()
                     webView.loadRequest(NSURLRequest.requestWithURL(NSURL(string = url)))
                     return WKNavigationActionPolicy.WKNavigationActionPolicyCancel
@@ -377,7 +355,7 @@ class IosWebViewVideoExtractor(
                     } ?: WKNavigationActionPolicy.WKNavigationActionPolicyAllow
                     decisionHandler(policy)
                 } catch (e: Throwable) {
-                    logger.info { "Error in navigation action: ${e.message}" }
+                    logger.info { "Error in navigation action: ${e::class.simpleName}" }
                     decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
                 }
             }
@@ -389,9 +367,6 @@ class IosWebViewVideoExtractor(
             ) {
                 didBecomeDownload.originalRequest?.URL?.absoluteString?.let {
                     handleInterceptedUrl(it)
-                }
-                logger.info {
-                    "Navigation became download: ${didBecomeDownload.originalRequest?.URL?.absoluteString}"
                 }
             }
 
@@ -407,7 +382,7 @@ class IosWebViewVideoExtractor(
                     } ?: WKNavigationActionPolicy.WKNavigationActionPolicyAllow
                     decisionHandler(policy, preferences)
                 } catch (e: Throwable) {
-                    logger.info { "Error in navigation action: ${e.message}" }
+                    logger.info { "Error in navigation action: ${e::class.simpleName}" }
                     decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow, preferences)
                 }
             }

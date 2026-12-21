@@ -39,6 +39,8 @@ class ApiVideoMediaResolver(
         private val logger = logger<ApiVideoMediaResolver>()
     }
 
+    override val supportsConcurrentResolution: Boolean get() = true
+
     override fun supports(media: Media): Boolean =
         (media.download as? ResourceLocation.WebVideo)?.isResolvedByApi == true
 
@@ -65,7 +67,7 @@ class ApiVideoMediaResolver(
             throw MediaResolutionException(ResolutionFailures.ENGINE_ERROR, e)
         } ?: throw MediaResolutionException(ResolutionFailures.NO_MATCHING_RESOURCE)
 
-        logger.info { "Resolved ApiVideo of ${media.mediaId} to ${video.m3u8Url}" }
+        logger.info { "Resolved API video" }
         return HttpStreamingMediaDataProvider(
             video.m3u8Url,
             media.originalTitle,

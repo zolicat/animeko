@@ -26,6 +26,7 @@ import me.him188.ani.app.domain.media.selector.MatchMetadata.SubjectMatchKind
 import me.him188.ani.app.domain.mediasource.codec.MediaSourceTier
 import me.him188.ani.datasources.api.Media
 import me.him188.ani.datasources.api.source.MediaSourceKind
+import me.him188.ani.datasources.api.topic.ResourceLocation
 import me.him188.ani.utils.logging.info
 import me.him188.ani.utils.logging.logger
 import kotlin.time.Duration
@@ -37,6 +38,7 @@ import kotlin.time.Duration.Companion.seconds
  */
 internal class MediaAutoSelector(
     private val mediaSelector: MediaSelector,
+    private val resolveWeb: (suspend (List<Media>) -> Media)? = null,
 ) {
     data class Config(
         val preferredSourceId: String? = null,
@@ -96,7 +98,14 @@ internal class MediaAutoSelector(
                 mediaSelector.autoSelectSnapshots(sourceSnapshots(session)), stage, mediaSelector.selected,
             ) { snapshot, phase, currentSelection ->
                 if (currentSelection != expectedSelection) Decision.Exhausted(MediaAutoSelectExhaustCause.PREEMPTED)
-                else decide(snapshot, config, phase)
+                else {
+                    val decision = decide(snapshot, config, phase)
+                    if (resolveWeb != null && config.web != null && decision is Decision.Select &&
+                        decision.media.download is ResourceLocation.WebVideo
+                    ) {
+                        decision.copy(routes = webRoutes(snapshot, decision.media, config))
+                    } else decision
+                }
             }.first { decision ->
                 when (decision) {
                     Decision.StartFallback -> {
@@ -118,16 +127,20 @@ internal class MediaAutoSelector(
                         true
                     }
                     is Decision.Select -> {
+                        val media = if (decision.routes.size > 1 && resolveWeb != null) {
+                            resolveWeb(decision.routes)
+                        } else decision.media
                         logger.info {
-                            "Auto select: reason=${decision.reason}, stage=${stage.value}, source=${decision.media.mediaSourceId}, media=${decision.media.mediaId}"
+                            "Auto select: reason=${decision.reason}, stage=${stage.value}, source=${media.mediaSourceId}, media=${media.mediaId}"
                         }
-                        val written = mediaSelector.selectAutomatically(decision.media, expectedSelection, config.trigger)
+                        val written = mediaSelector.selectAutomatically(media, expectedSelection, config.trigger)
                         outcome = if (written != null) {
                             MediaAutoSelectOutcome.Selected(
-                                decision.media, decision.reason, stage.value, decision.matchKind, decision.tier,
+                                media, decision.reason, stage.value, decision.matchKind,
+                                if (media == decision.media) decision.tier else config.web?.sourceTiers?.get(media.mediaSourceId, media.properties.alliance),
                             )
                         } else {
-                            MediaAutoSelectOutcome.Rejected(decision.media, decision.reason)
+                            MediaAutoSelectOutcome.Rejected(media, decision.reason)
                         }
                         true
                     }
@@ -168,7 +181,38 @@ internal class MediaAutoSelector(
             val reason: MediaAutoSelectReason,
             val matchKind: SubjectMatchKind? = null,
             val tier: MediaSourceTier? = null,
+            val routes: List<Media> = emptyList(),
         ) : Decision
+    }
+
+    /** Only race exact episodes on independent sites with matching video and subtitle preferences. */
+    private fun webRoutes(snapshot: MediaAutoSelectSnapshot, primary: Media, config: Config): List<Media> {
+        val first = snapshot.candidates.firstOrNull { it.result == primary } ?: return emptyList()
+        if (first.metadata.subjectMatchKind != SubjectMatchKind.EXACT ||
+            first.metadata.episodeMatchKind == MatchMetadata.EpisodeMatchKind.NONE
+        ) return emptyList()
+        val ready = snapshot.sources.filter { it.state is MediaSourceFetchState.Succeed }.mapTo(HashSet()) { it.mediaSourceId }
+        val sources = HashSet<String>()
+        val hosts = HashSet<String>()
+        val routes = ArrayList<Media>(MAX_WEB_ROUTES)
+        for (candidate in sequenceOf(first) + snapshot.candidates.asSequence()) {
+            val media = candidate.result
+            val url = (media.download as? ResourceLocation.WebVideo)?.uri ?: continue
+            if (media.kind != MediaSourceKind.WEB || media.mediaSourceId !in ready || media.mediaId in config.blacklist ||
+                candidate.metadata.subjectMatchKind != SubjectMatchKind.EXACT ||
+                candidate.metadata.episodeMatchKind != first.metadata.episodeMatchKind ||
+                media.properties.resolution != primary.properties.resolution ||
+                media.properties.subtitleLanguageIds != primary.properties.subtitleLanguageIds ||
+                media.properties.subtitleKind != primary.properties.subtitleKind
+            ) continue
+            val host = streamHost(url) ?: continue
+            if (host in hosts || media.mediaSourceId in sources) continue
+            sources.add(media.mediaSourceId)
+            hosts.add(host)
+            routes.add(media)
+            if (routes.size == MAX_WEB_ROUTES) break
+        }
+        return if (routes.firstOrNull() == primary) routes else emptyList()
     }
 
     /** Pure decision over a coherent snapshot. Only [select] advances time or writes selection. */

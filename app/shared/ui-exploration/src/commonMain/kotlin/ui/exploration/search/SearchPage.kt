@@ -56,7 +56,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -79,11 +78,8 @@ import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
 import androidx.window.core.layout.WindowSizeClass
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import me.him188.ani.app.data.repository.RepositoryNetworkException
 import me.him188.ani.app.domain.search.SearchSort
@@ -408,24 +404,13 @@ private fun SearchPageSearchBar(
         modifier = modifier,
         windowInsets = windowInsets,
     ) {
-        val previewType = if (editingQuery.isEmpty()) {
-            SuggestionSearchPreviewType.HISTORY
-        } else {
-            SuggestionSearchPreviewType.SUGGESTIONS
-        }
-        val values = remember(previewType, editingQuery, suggestionsPager, state.searchHistoryPager) {
-            when (previewType) {
-                SuggestionSearchPreviewType.HISTORY -> state.searchHistoryPager
-                SuggestionSearchPreviewType.SUGGESTIONS -> flow {
-                    delay(800)
-                    emitAll(suggestionsPager(editingQuery))
-                }
-            }
-        }.collectAsLazyPagingItemsWithLifecycle()
+        if (!expanded) return@AdaptiveSearchBar
+        val suggestions = rememberSuggestionPager(editingQuery, suggestionsPager)
+        val values = (suggestions ?: state.searchHistoryPager).collectAsLazyPagingItemsWithLifecycle()
         val lazyListState = rememberLazyListState()
 
-        LaunchedEffect(previewType, values.itemCount) {
-            if (previewType == SuggestionSearchPreviewType.SUGGESTIONS &&
+        LaunchedEffect(suggestions, values.itemCount) {
+            if (suggestions != null &&
                 values.itemCount > 0 &&
                 lazyListState.firstVisibleItemIndex > 0
             ) {
@@ -444,7 +429,7 @@ private fun SearchPageSearchBar(
             ) { index ->
                 val text = values[index] ?: return@items
                 ListItem(
-                    leadingContent = if (previewType == SuggestionSearchPreviewType.HISTORY) {
+                    leadingContent = if (suggestions == null) {
                         { Icon(Icons.Default.History, contentDescription = null) }
                     } else {
                         null
@@ -463,7 +448,7 @@ private fun SearchPageSearchBar(
                     colors = ListItemDefaults.colors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     ),
-                    trailingContent = if (previewType == SuggestionSearchPreviewType.HISTORY) {
+                    trailingContent = if (suggestions == null) {
                         {
                             IconButton(
                                 onClick = {

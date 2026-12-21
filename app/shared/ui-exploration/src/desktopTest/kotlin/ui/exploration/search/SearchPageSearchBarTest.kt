@@ -226,10 +226,10 @@ class SearchPageSearchBarTest {
         onNode(hasSetTextAction()).performTextReplacement("622289")
         mainClock.advanceTimeByFrame()
         runOnIdle { assertTrue(oldCancelled) }
-        mainClock.advanceTimeBy(300)
+        mainClock.advanceTimeBy(200)
         onNode(hasSetTextAction()).performTextReplacement("622290")
         mainClock.advanceTimeByFrame()
-        mainClock.advanceTimeBy(600)
+        mainClock.advanceTimeBy(200)
         runOnIdle { assertEquals(listOf(url), started) }
         mainClock.advanceTimeBy(400)
         mainClock.autoAdvance = true

@@ -125,6 +125,25 @@ class HttpDownloadIdentityTest {
     }
 
     @Test
+    fun `restoring a failed HTTP task requires explicit user retry`() = runTest {
+        val downloader = FakeDownloader()
+        val engine = engine(downloader)
+        val media = TestMediaList.first().copy(
+            kind = MediaSourceKind.WEB,
+            download = ResourceLocation.HttpStreamingFile("https://example.com/failed.mp4"),
+        )
+        val metadata = testMetadata(1)
+        engine.createCache(media, metadata, testEpisodeMetadata(1), backgroundScope.coroutineContext)
+        val id = downloader.states.keys.single()
+        downloader.states[id] = downloader.states.getValue(id).copy(status = DownloadStatus.FAILED)
+        val restored = checkNotNull(engine.restore(media, metadata, backgroundScope.coroutineContext))
+        restored.resume()
+        assertTrue(downloader.resumed.isEmpty())
+        restored.resumeByUser()
+        assertEquals(listOf(id), downloader.resumed)
+    }
+
+    @Test
     fun `restoration recreates task from dao record with episode identity`() = runTest {
         val downloader = FakeDownloader()
         val engine = engine(downloader)

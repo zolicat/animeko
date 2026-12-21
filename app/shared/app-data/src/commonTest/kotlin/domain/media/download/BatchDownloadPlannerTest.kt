@@ -131,6 +131,32 @@ class BatchDownloadPlannerTest {
     }
 
     @Test
+    fun `absolute and season numbers use first matching candidate including duplicates`() {
+        val target = requestTestEpisode(13).copy(ep = EpisodeSort(1))
+        val absolute = requestTestMedia(13)
+        val duplicate = requestTestMedia(201, EpisodeRange.single("01"))
+        for (candidates in listOf(listOf(single1, duplicate, absolute), listOf(absolute, duplicate, single1))) {
+            val plan = BatchDownloadPlanner.plan(listOf(target, episodes[1]), candidates, emptyList())
+            assertEquals(EpisodeDownloadPlan.Create(candidates.first()), plan.getValue(13))
+            assertEquals(EpisodeDownloadPlan.Uncovered, plan.getValue(2))
+        }
+    }
+
+    @Test
+    fun `unknown types and custom sorts keep exact matching and input order`() {
+        val custom = requestTestEpisode(8).copy(type = null, sort = EpisodeSort("extra"), ep = EpisodeSort(1))
+        val special = requestTestEpisode(9).copy(type = EpisodeType.SP, sort = EpisodeSort("SP1"), ep = EpisodeSort(1))
+        val media = requestTestMedia(80, EpisodeRange.single("extra"))
+        val plan = BatchDownloadPlanner.plan(
+            listOf(special, custom, episodes[0]), listOf(requestTestMedia(81, null), single1, media), emptyList(),
+        )
+        assertEquals(listOf(9, 8, 1), plan.keys.toList())
+        assertEquals(EpisodeDownloadPlan.Create(media), plan.getValue(8))
+        assertEquals(EpisodeDownloadPlan.Uncovered, plan.getValue(9))
+        assertEquals(EpisodeDownloadPlan.Create(single1), plan.getValue(1))
+    }
+
+    @Test
     fun `specials are only covered by resources with the same special sort`() {
         val sp1 = requestTestEpisode(21).copy(type = EpisodeType.SP, sort = EpisodeSort("SP1"), ep = EpisodeSort(1))
         val spMedia = requestTestMedia(400, EpisodeRange.single(EpisodeSort("SP1")))

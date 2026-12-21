@@ -160,10 +160,13 @@ class MediaDownload internal constructor(
     }
 
     /**
-     * 只继续 [MediaCacheState.PAUSED] 的下载. 这是用户操作, 自动保存的记录由此转为持久下载.
+     * 用户可以继续暂停的下载或重试失败的 HTTP 任务。自动保存的记录由此转为持久下载。
      */
     suspend fun resume() {
-        if (cache.state.first() == MediaCacheState.PAUSED) cache.resumeByUser()
+        val state = cache.state.first()
+        if (state == MediaCacheState.PAUSED || (state == MediaCacheState.FAILED && engineKey == MediaCacheEngineKey.WebM3u)) {
+            cache.resumeByUser()
+        }
     }
 
     /**

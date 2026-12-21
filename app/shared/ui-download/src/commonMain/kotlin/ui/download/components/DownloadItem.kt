@@ -77,6 +77,7 @@ data class DownloadItem(
 
     val isPaused get() = status == DownloadStatus.PAUSED
     val isFailed get() = status == DownloadStatus.FAILED
+    val canResume get() = isPaused || (isFailed && engineKey == MediaCacheEngineKey.WebM3u)
     val isFinished get() = status == DownloadStatus.COMPLETED
 
     val totalSize: FileSize get() = stats.totalSize

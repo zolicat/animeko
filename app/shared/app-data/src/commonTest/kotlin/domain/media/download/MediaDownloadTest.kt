@@ -26,6 +26,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.him188.ani.app.domain.media.cache.MediaCache
 import me.him188.ani.app.domain.media.cache.MediaCacheState
+import me.him188.ani.app.domain.media.cache.engine.MediaCacheEngineKey
 import me.him188.ani.datasources.api.topic.FileSize.Companion.bytes
 
 class MediaDownloadTest {
@@ -63,7 +64,7 @@ class MediaDownloadTest {
     }
 
     @Test
-    fun `resume only resumes paused downloads`() = runTest {
+    fun `generic engines only resume paused downloads`() = runTest {
         val cache = testDownload(1)
         val download = download(cache)
 
@@ -80,6 +81,20 @@ class MediaDownloadTest {
 
         cache.state.value = MediaCacheState.PAUSED
         download.resume()
+        assertEquals(1, cache.resumeCalls)
+        assertEquals(MediaCacheState.IN_PROGRESS, cache.state.value)
+    }
+
+    @Test
+    fun `only failed HTTP downloads can retry and repeated taps are ignored`() = runTest {
+        val cache = testDownload(1)
+        cache.state.value = MediaCacheState.FAILED
+        val torrent = download(cache, DownloadTestStorage(testDownloadEngine(MediaCacheEngineKey.Anitorrent)))
+        torrent.resume()
+        assertEquals(0, cache.resumeCalls)
+        val web = download(cache, DownloadTestStorage(testDownloadEngine(MediaCacheEngineKey.WebM3u)))
+        web.resume()
+        web.resume()
         assertEquals(1, cache.resumeCalls)
         assertEquals(MediaCacheState.IN_PROGRESS, cache.state.value)
     }

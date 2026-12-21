@@ -127,10 +127,7 @@ class HttpMediaCacheEngine(
 
         // 注意, getState 一般不会返回 null, 除非 downloader 的 persistent datastore 出问题了 (例如文件损坏).
         if (downloader.getState(downloadId) != null) {
-            downloader.resume(downloadId) // ignore result.
-            // Task already exists
-            logger.info { "Resumed download $downloadId" }
-            return HttpMediaCache(origin, downloadId, metadata)
+            return HttpMediaCache(origin, downloadId, metadata).also { it.resume() }
         }
 
         val persistentState = dao.getById(downloadId) ?: kotlin.run {
@@ -339,6 +336,12 @@ class HttpMediaCacheEngine(
         }
 
         override suspend fun resume() {
+            // 存储恢复和新建任务都会自动调用 resume。失败后仅由用户触发重试。
+            if (downloader.getState(downloadId)?.status == DownloadStatus.FAILED) return
+            downloader.resume(downloadId)
+        }
+
+        override suspend fun resumeByUser() {
             downloader.resume(downloadId)
         }
 

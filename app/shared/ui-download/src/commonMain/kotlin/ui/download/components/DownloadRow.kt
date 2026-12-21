@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +53,7 @@ import me.him188.ani.app.ui.lang.Lang
 import me.him188.ani.app.ui.lang.cache_episode_download_failed
 import me.him188.ani.app.ui.lang.cache_episode_pause_download
 import me.him188.ani.app.ui.lang.cache_episode_resume_download
+import me.him188.ani.app.ui.lang.settings_mediasource_retry
 import me.him188.ani.app.ui.lang.cache_episode_status_paused
 import me.him188.ani.app.ui.lang.cache_episode_watched_progress
 import me.him188.ani.app.ui.lang.cache_filter_status_finished
@@ -274,9 +276,13 @@ private fun DownloadPrimaryAction(
             }
         }
 
-        episode.isPaused -> {
+        episode.canResume -> {
             IconButton(onClick = onResume, enabled = !episode.isBusy, colors = primaryIconColors) {
-                Icon(Icons.Rounded.PlayArrow, stringResource(Lang.cache_episode_resume_download))
+                if (episode.isFailed) {
+                    Icon(Icons.Rounded.Refresh, stringResource(Lang.settings_mediasource_retry))
+                } else {
+                    Icon(Icons.Rounded.PlayArrow, stringResource(Lang.cache_episode_resume_download))
+                }
             }
         }
 

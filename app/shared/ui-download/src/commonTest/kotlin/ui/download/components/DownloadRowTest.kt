@@ -12,9 +12,22 @@ package me.him188.ani.app.ui.download.components
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import me.him188.ani.app.data.models.player.EpisodeHistory
+import me.him188.ani.app.domain.media.cache.engine.MediaCacheEngineKey
 import me.him188.ani.app.tools.Progress
 
 class DownloadRowTest {
+    @Test
+    fun `retry is available for failed HTTP downloads only`() {
+        val item = createTestDownloadItem(1, initialState = DownloadStatus.FAILED)
+        assertEquals(false, item.copy(engineKey = MediaCacheEngineKey.Anitorrent).canResume)
+        assertEquals(false, item.copy(engineKey = null).canResume)
+        val web = item.copy(engineKey = MediaCacheEngineKey.WebM3u)
+        assertEquals(true, web.canResume)
+        assertEquals(true, item.copy(status = DownloadStatus.PAUSED).canResume)
+        assertEquals(false, web.copy(status = DownloadStatus.IN_PROGRESS).canResume)
+        assertEquals(false, web.copy(status = DownloadStatus.COMPLETED).canResume)
+    }
+
     @Test
     fun `playback history is converted to clamped progress`() {
         val history = EpisodeHistory(

@@ -113,7 +113,7 @@ fun SubjectDownloadsPage(
         bottomBar = {
             if (selection.inSelection) {
                 DownloadSelectionFloatingToolbar(
-                    resumeEnabled = selected.none { it.isBusy } && selected.any { it.isPaused && !it.isFinished },
+                    resumeEnabled = selected.none { it.isBusy } && selected.any { it.canResume },
                     pauseEnabled = selected.none { it.isBusy } && selected.any { !it.isPaused && !it.isFinished && !it.isFailed },
                     deleteEnabled = selected.isNotEmpty() && selected.none { it.isBusy },
                     onResumeSelected = { actions.resume(selected.mapTo(hashSetOf()) { it.id }) },

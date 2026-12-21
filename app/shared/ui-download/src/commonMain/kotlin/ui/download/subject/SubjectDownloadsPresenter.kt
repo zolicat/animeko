@@ -259,6 +259,7 @@ class SubjectDownloadsPresenter(
         target = combine(fetchSession.request, subject) { request, subject ->
             ManualBrowseTarget(
                 subjectId = subjectId,
+                episodeId = episodeId,
                 subjectName = request.subjectNameCN ?: request.subjectNames.firstOrNull().orEmpty(),
                 episodeSort = request.episodeSort,
                 episodeSortText = request.episodeSort.toString(),

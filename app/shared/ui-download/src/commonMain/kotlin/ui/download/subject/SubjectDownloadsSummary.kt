@@ -91,7 +91,7 @@ private fun PauseOrResumeAllTextButton(
     val anyDownloading = downloads.any {
         !it.isFinished && !it.isPaused && !it.isFailed
     }
-    val anyPaused = downloads.any { it.isPaused }
+    val anyResumable = downloads.any { it.canResume }
     when {
         anyDownloading -> {
             TextButton(onClick = onPauseAll, enabled = downloads.none { it.isBusy }, modifier = modifier.testTag(SubjectDownloadsTestTags.PAUSE_ALL)) {
@@ -99,7 +99,7 @@ private fun PauseOrResumeAllTextButton(
             }
         }
 
-        anyPaused -> {
+        anyResumable -> {
             TextButton(onClick = onResumeAll, enabled = downloads.none { it.isBusy }, modifier = modifier.testTag(SubjectDownloadsTestTags.RESUME_ALL)) {
                 Text(stringResource(Lang.cache_subject_resume_all))
             }

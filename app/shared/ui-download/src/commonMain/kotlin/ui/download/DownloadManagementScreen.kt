@@ -110,6 +110,7 @@ import me.him188.ani.app.ui.foundation.widgets.LocalToaster
 import me.him188.ani.app.ui.lang.Lang
 import me.him188.ani.app.ui.lang.cache_episode_pause_download
 import me.him188.ani.app.ui.lang.cache_episode_resume_download
+import me.him188.ani.app.ui.lang.settings_mediasource_retry
 import me.him188.ani.app.ui.lang.cache_management_delete_cache_confirmation
 import me.him188.ani.app.ui.lang.cache_management_delete_cache_title
 import me.him188.ani.app.ui.lang.cache_management_enter_selection_mode
@@ -348,7 +349,7 @@ fun DownloadManagementScreen(
         bottomBar = {
             AniAnimatedVisibility(selectionState.inSelection) {
                 DownloadSelectionFloatingToolbar(
-                    resumeEnabled = selectedEntries.none { it.isBusy } && selectedEntries.any { !it.isFinished && it.isPaused },
+                    resumeEnabled = selectedEntries.none { it.isBusy } && selectedEntries.any { it.canResume },
                     pauseEnabled = selectedEntries.none { it.isBusy } && selectedEntries.any { !it.isFinished && !it.isPaused && !it.isFailed },
                     deleteEnabled = selectedEntries.isNotEmpty() && selectedEntries.none { it.isBusy },
                     onResumeSelected = {
@@ -797,7 +798,7 @@ internal fun DownloadActionDropdown(
     offset: DpOffset = DpOffset.Zero,
 ) {
     val toaster = LocalToaster.current
-    val resumeDownloadText = stringResource(Lang.cache_episode_resume_download)
+    val resumeDownloadText = stringResource(if (episode.isFailed) Lang.settings_mediasource_retry else Lang.cache_episode_resume_download)
     val pauseDownloadText = stringResource(Lang.cache_episode_pause_download)
     val playText = stringResource(Lang.cache_management_play)
     val invalidCacheInfoText = stringResource(Lang.cache_management_invalid_cache_info)
@@ -810,7 +811,7 @@ internal fun DownloadActionDropdown(
         offset = offset,
     ) {
         if (!episode.isFinished) {
-            if (episode.isPaused) {
+            if (episode.canResume) {
                 DropdownMenuItem(
                     text = { Text(resumeDownloadText) },
                     enabled = !episode.isBusy,

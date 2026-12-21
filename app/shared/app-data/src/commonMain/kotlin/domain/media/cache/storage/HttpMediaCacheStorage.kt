@@ -184,6 +184,12 @@ private class PendingHttpMediaCache(
         }
     }
 
+    override suspend fun resumeByUser() {
+        delegate.value?.resumeByUser() ?: run {
+            desiredState.value = MediaCacheState.IN_PROGRESS
+        }
+    }
+
     override suspend fun closeAndDeleteFiles() {
         isDeleted.value = true
         delegate.value?.closeAndDeleteFiles()

@@ -10,6 +10,7 @@
 package me.him188.ani.app.domain.media.download
 
 import me.him188.ani.app.data.models.episode.EpisodeInfo
+import me.him188.ani.datasources.api.EpisodeSort
 import me.him188.ani.datasources.api.EpisodeType
 import me.him188.ani.datasources.api.Media
 import me.him188.ani.datasources.api.topic.contains
@@ -142,8 +143,20 @@ internal object BatchDownloadPlanner {
             uncovered.removeAll(bestCovered.toSet())
         }
 
+        val firstSingles = HashMap<EpisodeSort, IndexedValue<Media>>()
+        if (uncovered.isNotEmpty()) {
+            for (candidate in candidates.withIndex()) {
+                val range = candidate.value.episodeRange ?: continue
+                if (!range.isSingleEpisode()) continue
+                for (sort in range.knownSorts) firstSingles.getOrPut(sort) { candidate }
+            }
+        }
         for (episode in uncovered) {
-            val media = candidates.firstOrNull { it.isSingle() && it.covers(episode) }
+            // 本篇的绝对集号与季内集号可能命中不同资源, 仍取候选顺序更靠前的一个.
+            val bySort = firstSingles[episode.sort]
+            val byEp = if (episode.type == EpisodeType.MainStory) episode.ep?.let { firstSingles[it] } else null
+            val single = if (bySort == null || (byEp != null && byEp.index < bySort.index)) byEp else bySort
+            val media = single?.value
                 ?: packs.filter { it.covers(episode) }.maxByOrNull { it.episodeRange?.isKnown == true }
             plan[episode.episodeId] = if (media != null) EpisodeDownloadPlan.Create(media) else EpisodeDownloadPlan.Uncovered
         }
@@ -167,8 +180,6 @@ internal object BatchDownloadPlanner {
     }
 
     private fun Media.isPack(): Boolean = episodeRange?.let { !it.isSingleEpisode() } == true
-
-    private fun Media.isSingle(): Boolean = episodeRange?.isSingleEpisode() == true
 
     /**
      * 本篇按 sort 或 ep 匹配, 只知道整季的合集也算覆盖; 特别篇只按 sort 精确匹配:
